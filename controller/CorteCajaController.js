@@ -29,11 +29,17 @@ export class CorteCajaController extends BaseController {
             if (apertura.estado !== 'ABIERTA')
                 throw new Error('La apertura de caja ya está cerrada, no se puede generar otro corte');
 
+            await ventaDao.expirarVentasPendientesVencidas({
+                aperturaCajaId: Number(aperturaCajaId),
+                empresaId: this.obtenerEmpresaId(req),
+                sucursalId: this.obtenerSucursalId(req),
+            });
+
             // Verificar que no existan movimientos pendientes de validar
             const movimientosPendientes = await prisma.movimientoCaja.count({
                 where: {
                     aperturaCajaId: Number(aperturaCajaId),
-                    estado: { not: 'VALIDADO' },
+                    estado: 'PENDIENTE',
                     deletedAt: null,
                 },
             });
@@ -58,11 +64,6 @@ export class CorteCajaController extends BaseController {
                     throw new Error('La apertura de caja ya está cerrada, no se puede generar otro corte');
                 }
 
-                await ventaDao.expirarPagosPendientesEnApertura(
-                    tx,
-                    Number(aperturaCajaId),
-                    new Date()
-                );
                 const ventasPagoPendientes = await tx.venta.count({
                     where: {
                         aperturaCajaId: Number(aperturaCajaId),
@@ -80,7 +81,7 @@ export class CorteCajaController extends BaseController {
                 const movimientosPendientes = await tx.movimientoCaja.count({
                     where: {
                         aperturaCajaId: Number(aperturaCajaId),
-                        estado: { not: 'VALIDADO' },
+                        estado: 'PENDIENTE',
                         deletedAt: null,
                     },
                 });

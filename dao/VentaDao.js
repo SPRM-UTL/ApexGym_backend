@@ -17,6 +17,32 @@ const ETIQUETAS_ESTADO_DEVOLUCION = {
     REEMBOLSO_PENDIENTE: 'Reembolso pendiente',
 };
 
+async function anularMovimientoCobroDigitalPendiente(tx, ventaId, transaccionPagoId, motivo) {
+    const vinculos = [];
+    if (ventaId != null) vinculos.push({ ventaId: Number(ventaId) });
+    if (transaccionPagoId != null) vinculos.push({ transaccionPagoId: Number(transaccionPagoId) });
+    if (vinculos.length === 0) return 0;
+
+    const movimientos = await tx.movimientoCaja.findMany({
+        where: {
+            tipo: 'ENTRADA',
+            origen: 'COBRO_VENTA',
+            estado: 'PENDIENTE',
+            deletedAt: null,
+            OR: vinculos,
+        },
+        select: { id: true, observaciones: true },
+    });
+    for (const movimiento of movimientos) {
+        const observaciones = [movimiento.observaciones, motivo].filter(Boolean).join(' | ');
+        await tx.movimientoCaja.updateMany({
+            where: { id: movimiento.id, estado: 'PENDIENTE' },
+            data: { estado: 'ANULADO', observaciones },
+        });
+    }
+    return movimientos.length;
+}
+
 function crearErrorArticuloNoDisponible(mensaje) {
     const error = new Error(mensaje);
     error.status = 400;
@@ -513,75 +539,12 @@ async expirarVentaPendientePago(ventaId, fechaActual = new Date()) {
     );
 }
 
-async expirarVentasDigitalesPendientes(ventaId = null) {
-    const candidatas = await this.prisma.transaccionPago.findMany({
-        where: {
-            proveedor: 'MERCADO_PAGO',
-            estado: { in: ['PENDIENTE', 'RECHAZADO'] },
-            deletedAt: null,
-            venta: {
-                is: {
-                    ...(ventaId == null ? {} : { id: Number(ventaId) }),
-                    estado: 'pendiente_pago',
-                    deletedAt: null,
-                },
-            },
-        },
-        select: {
-            ventaId: true,
-            createdAt: true,
-            metadatos: true,
-        },
-        orderBy: { id: 'asc' },
-        take: 500,
-    });
-    const ahora = new Date();
-    let expiradas = 0;
-
-    for (const transaccion of candidatas) {
-        const venceEn = new Date(
-            transaccion.metadatos?.expiresAt
-                ?? pagoService.obtenerExpiracionPagoDigital(transaccion.createdAt)
-        );
-        if (venceEn > ahora) continue;
-        if (await this.expirarVentaPendientePago(transaccion.ventaId, ahora)) expiradas += 1;
-    }
-
-    return expiradas;
+async expirarVentasPendientesVencidas(filtros = {}) {
+    return pagoService.expirarVentasPendientesVencidas(filtros);
 }
 
-async expirarPagosPendientesEnApertura(tx, aperturaCajaId, fechaActual = new Date()) {
-    const candidatas = await tx.transaccionPago.findMany({
-        where: {
-            proveedor: 'MERCADO_PAGO',
-            estado: { in: ['PENDIENTE', 'RECHAZADO'] },
-            deletedAt: null,
-            venta: {
-                is: {
-                    aperturaCajaId: Number(aperturaCajaId),
-                    estado: 'pendiente_pago',
-                    deletedAt: null,
-                },
-            },
-        },
-        select: {
-            ventaId: true,
-            createdAt: true,
-            metadatos: true,
-        },
-    });
-    let expiradas = 0;
-    for (const transaccion of candidatas) {
-        const venceEn = new Date(
-            transaccion.metadatos?.expiresAt
-                ?? pagoService.obtenerExpiracionPagoDigital(transaccion.createdAt)
-        );
-        if (venceEn <= fechaActual
-            && await this.expirarVentaPendientePagoEnTx(tx, transaccion.ventaId, fechaActual)) {
-            expiradas += 1;
-        }
-    }
-    return expiradas;
+async expirarVentasDigitalesPendientes(ventaId = null) {
+    return this.expirarVentasPendientesVencidas({ ventaId });
 }
 
 async expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual = new Date()) {
@@ -629,24 +592,36 @@ async expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual = new Date()) {
     );
     if (venceEn > fechaActual) return false;
 
-    await this.ajustarStock(tx, venta.detalleVenta, []);
-    await tx.venta.update({
-        where: { id: venta.id },
-        data: {
-            estado: 'cancelada',
-            motivoCancelacion: 'Pago no completado: venció el enlace de Mercado Pago',
-        },
-    });
-    await tx.transaccionPago.update({
-        where: { id: transaccion.id },
+    const transaccionExpirada = await tx.transaccionPago.updateMany({
+        where: { id: transaccion.id, deletedAt: null, estado: { not: 'APROBADO' } },
         data: {
             estado: 'EXPIRADO',
             datosRespuesta: JSON.stringify({
-                motivo: 'La venta venció sin confirmación de pago.',
+                motivo: 'La venta vencio sin confirmacion de pago.',
                 expiradoEn: fechaActual.toISOString(),
             }),
         },
     });
+    if (transaccionExpirada.count !== 1) return false;
+
+    const ventaCancelada = await tx.venta.updateMany({
+        where: { id: venta.id, estado: 'pendiente_pago', deletedAt: null },
+        data: {
+            estado: 'cancelada',
+            motivoCancelacion: 'Pago no completado: vencio el enlace de Mercado Pago',
+        },
+    });
+    if (ventaCancelada.count !== 1) {
+        throw new Error('La venta cambio mientras se intentaba expirar el pago.');
+    }
+
+    await this.ajustarStock(tx, venta.detalleVenta, []);
+    await anularMovimientoCobroDigitalPendiente(
+        tx,
+        venta.id,
+        transaccion.id,
+        'Pago digital anulado: el checkout de Mercado Pago vencio sin aprobacion.'
+    );
     return true;
 }
 
@@ -758,50 +733,56 @@ async resolverPagoMercadoPago(paymentData, empresaId = null) {
 
         if (estadoVenta !== 'pendiente_pago') {
             if (aprobado && transaccion.estado !== 'REEMBOLSADO') {
+                const reembolsoIdempotenciaKey = metadataActual.reembolsoIdempotenciaKey ?? crypto.randomUUID();
                 await tx.transaccionPago.update({
                     where: { id: transaccion.id },
                     data: {
                         estado: 'APROBADO',
                         metadatos: {
                             ...metadataActual,
-                            requiereReembolsoManual: true,
                             pagoHuerfano: true,
+                            reembolsoAutomaticoPendiente: true,
+                            reembolsoIdempotenciaKey,
                         },
                         datosRespuesta: JSON.stringify(resumenMP),
                     },
                 });
-                return { procesado: false, estado: 'APROBADO_HUERFANO' };
+                return { procesado: true, estado: 'APROBADO_HUERFANO' };
             }
             return { procesado: false, estado: transaccion.estado };
         }
 
-        if (venceEn <= new Date()) {
-            await this.ajustarStock(tx, venta.detalleVenta, []);
-            await tx.venta.update({
-                where: { id: venta.id },
+        if (venceEn <= new Date() && !aprobado) {
+            const transaccionExpirada = await tx.transaccionPago.updateMany({
+                where: { id: transaccion.id, deletedAt: null, estado: { not: 'APROBADO' } },
+                data: {
+                    estado: 'EXPIRADO',
+                    datosRespuesta: JSON.stringify(resumenMP),
+                },
+            });
+            if (transaccionExpirada.count !== 1) {
+                return { procesado: false, estado: transaccion.estado };
+            }
+
+            const ventaCancelada = await tx.venta.updateMany({
+                where: { id: venta.id, estado: 'pendiente_pago', deletedAt: null },
                 data: {
                     estado: 'cancelada',
-                    motivoCancelacion: 'Pago no completado: venció el enlace de Mercado Pago',
+                    motivoCancelacion: 'Pago no completado: vencio el enlace de Mercado Pago',
                 },
             });
-            await tx.transaccionPago.update({
-                where: { id: transaccion.id },
-                data: {
-                    estado: aprobado ? 'APROBADO' : 'EXPIRADO',
-                    metadatos: {
-                        ...metadataActual,
-                        ...(aprobado ? {
-                            requiereReembolsoManual: true,
-                            pagoHuerfano: true,
-                        } : {}),
-                    },
-                    datosRespuesta: JSON.stringify({
-                        ...resumenMP,
-                        ...(aprobado ? { requiereReembolsoManual: true } : {}),
-                    }),
-                },
-            });
-            return { procesado: true, estado: aprobado ? 'APROBADO_HUERFANO' : 'EXPIRADO' };
+            if (ventaCancelada.count !== 1) {
+                throw new Error('La venta cambio mientras se intentaba expirar el pago.');
+            }
+
+            await this.ajustarStock(tx, venta.detalleVenta, []);
+            await anularMovimientoCobroDigitalPendiente(
+                tx,
+                venta.id,
+                transaccion.id,
+                'Pago digital anulado: el checkout de Mercado Pago vencio sin aprobacion.'
+            );
+            return { procesado: true, estado: 'EXPIRADO' };
         }
 
         if (aprobado) {
@@ -1338,13 +1319,22 @@ async cancel(id, motivoCancelacion, {
             },
         });
 
-        if (venta.estado === ESTADO_VENTA.CANCELADA) {
-            throw new Error('La venta ya está cancelada');
+        if (['cancelada', 'cancelado'].includes(String(venta.estado ?? '').toLowerCase())) {
+            return {
+                respuesta: venta,
+                yaCancelada: true,
+            };
         }
 
         const pagoMercadoPago = venta.transaccionesPago.find(
             (transaccion) => transaccion.proveedor === 'MERCADO_PAGO'
         );
+        if (venta.estado === 'pendiente_pago' && pagoMercadoPago?.estado === 'APROBADO') {
+            throw Object.assign(
+                new Error('No se puede cancelar una venta con pago Mercado Pago aprobado.'),
+                { status: 409 }
+            );
+        }
         if (venta.estado === 'pendiente_pago') {
             await this.ajustarStock(tx, venta.detalleVenta, []);
             if (pagoMercadoPago) {
@@ -1359,6 +1349,14 @@ async cancel(id, motivoCancelacion, {
                     datosRespuesta: JSON.stringify({ motivoCancelacion }),
                 },
             });
+            }
+            if (pagoMercadoPago) {
+                await anularMovimientoCobroDigitalPendiente(
+                    tx,
+                    ventaId,
+                    pagoMercadoPago.id,
+                    'Pago digital anulado por cancelacion: ' + motivo
+                );
             }
 
             return {

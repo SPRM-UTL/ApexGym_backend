@@ -73,31 +73,27 @@ export class VentaController extends BaseController {
                 sucursalId,
             });
 
-            const ventasPendientes = (resultado.registros ?? []).filter(
-                (v) => String(v.estado ?? '').toLowerCase() === 'pendiente_pago'
-            );
-            if (ventasPendientes.length > 0) {
-                await Promise.allSettled(
-                    ventasPendientes.map((v) => pagoService.consultarEstadoVenta(v.id, empresaId).catch(() => null))
-                );
-                const recargados = await this.dao.obtenerVentas({
-                    pagina,
-                    limite: Math.min(limiteSolicitado, 100),
-                    clienteId,
-                    cliente,
-                    busqueda,
-                    fechaDesde,
-                    fechaHasta,
-                    metodoPagoId,
-                    estado,
-                    aperturaCajaId,
-                    empresaId,
-                    sucursalId,
-                });
-                return this.respuestaExito(res, recargados, 'Ventas obtenidas correctamente');
+            try {
+                await pagoService.expirarVentasPendientesVencidas({ empresaId, sucursalId });
+            } catch (error) {
+                console.error('No se pudieron revisar vencimientos de Mercado Pago al listar ventas:', error);
             }
+            const resultadoActualizado = await this.dao.obtenerVentas({
+                pagina,
+                limite: Math.min(limiteSolicitado, 100),
+                clienteId,
+                cliente,
+                busqueda,
+                fechaDesde,
+                fechaHasta,
+                metodoPagoId,
+                estado,
+                aperturaCajaId,
+                empresaId,
+                sucursalId,
+            });
+            return this.respuestaExito(res, resultadoActualizado, 'Ventas obtenidas correctamente');
 
-            return this.respuestaExito(res, resultado, 'Ventas obtenidas correctamente');
         } catch (error) {
             if (error.status === 400) {
                 return res.status(400).json(new ResponseModel(null, 1, error.message, 400));

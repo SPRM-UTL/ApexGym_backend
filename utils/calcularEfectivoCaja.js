@@ -33,6 +33,7 @@ export async function obtenerTotalesMovimientos({
     const whereBase = {
         aperturaCajaId: idApertura,
         deletedAt: null,
+        estado: { not: 'ANULADO' },
         ...(soloEfectivo ? { afectaEfectivo: true } : {}),
     };
 
