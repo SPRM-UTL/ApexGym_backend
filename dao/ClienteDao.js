@@ -87,12 +87,14 @@ export class ClienteDao extends BaseDao {
                 { nombre: { contains: consulta } },
                 { apellidoPaterno: { contains: consulta } },
                 { apellidoMaterno: { contains: consulta } },
+                { correo: { contains: consulta } },
                 ...(palabras.length > 1 ? [{
                     AND: palabras.map((p) => ({
                         OR: [
                             { nombre: { contains: p } },
                             { apellidoPaterno: { contains: p } },
                             { apellidoMaterno: { contains: p } },
+                            { correo: { contains: p } },
                         ],
                     })),
                 }] : []),
@@ -105,6 +107,7 @@ export class ClienteDao extends BaseDao {
             nombre: true,
             apellidoPaterno: true,
             apellidoMaterno: true,
+            correo: true,
         };
 
         const [registros, total] = await Promise.all([
@@ -125,12 +128,12 @@ export class ClienteDao extends BaseDao {
      * contenga el término de búsqueda. Máximo 20 resultados.
      * @param {string} termino
      */
-    async buscarPorNombre(termino, { sucursalId: _sucursalId = null } = {}) {
+    async buscarPorNombre(termino, { empresaId = undefined, sucursalId = undefined } = {}) {
         const consulta = String(termino ?? '').trim();
         const idNumerico = /^\d+$/.test(consulta.replace('#', '')) ? Number(consulta.replace('#', '')) : null;
         const palabras = consulta.split(/\s+/).filter(Boolean);
         return this.model.findMany({
-            where: {
+            where: this.aplicarFiltrosContexto({
                 deletedAt: null,
                 OR: [
                     { nombre:          { contains: consulta } },
@@ -150,7 +153,7 @@ export class ClienteDao extends BaseDao {
                         }))
                     }] : []),
                 ]
-            },
+            }, empresaId, sucursalId),
             include: { estadoCliente: true },
             orderBy: { nombre: 'asc' },
             take: 20,

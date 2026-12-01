@@ -988,6 +988,20 @@ ventaRoutes.post(
 );
 
 ventaRoutes.post(
+    '/validar-entrega-qr',
+    autenticarUsuario,
+    verificarPermiso('Ventas', 'Listar'),
+    ventaController.validarEntregaQr.bind(ventaController)
+);
+
+ventaRoutes.patch(
+    '/:id/entregar',
+    autenticarUsuario,
+    verificarPermiso('Ventas', 'Editar'),
+    ventaController.confirmarEntrega.bind(ventaController)
+);
+
+ventaRoutes.post(
     '/:id/pago/checkout',
     autenticarUsuario,
     (req, res, next) => {

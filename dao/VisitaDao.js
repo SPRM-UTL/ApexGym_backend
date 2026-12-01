@@ -7,21 +7,30 @@ export class VisitaDao extends BaseDao {
 
     // ─── Inclusión estándar para consultas ───────────────────────────────────
     get #include() {
-        return { tipoVisita: true };
+        return {
+            tipoVisita: true,
+            aperturaCaja: {
+                select: {
+                    id: true,
+                    cajaId: true,
+                    caja: { select: { id: true, nombre: true } },
+                },
+            },
+        };
     }
 
-    async getAll(additionalWhere = {}, _orderBy = undefined, _empresaId = undefined, { sucursalId: _sucursalId = null } = {}) {
+    async getAll(additionalWhere = {}, _orderBy = undefined, empresaId = undefined, sucursalId = undefined) {
         return this.model.findMany({
-            where: { deletedAt: null, ...additionalWhere },
+            where: this.aplicarFiltrosContexto({ deletedAt: null, ...additionalWhere }, empresaId, sucursalId),
             include: this.#include,
             orderBy: { fechaHora: 'desc' },
             omit: this.omit
         });
     }
 
-    async getById(id) {
-        return this.model.findUnique({
-            where: { id: Number(id), deletedAt: null },
+    async getById(id, empresaId = undefined, sucursalId = undefined) {
+        return this.model.findFirst({
+            where: this.aplicarFiltrosContexto({ id: Number(id), deletedAt: null }, empresaId, sucursalId),
             include: this.#include,
             omit: this.omit
         });
@@ -32,7 +41,7 @@ export class VisitaDao extends BaseDao {
      * @param {Date|string} fechaInicio
      * @param {Date|string} fechaFin
      */
-    async obtenerVisitasPorPeriodo(fechaInicio, fechaFin, { sucursalId: _sucursalId = null } = {}) {
+    async obtenerVisitasPorPeriodo(fechaInicio, fechaFin, { empresaId = undefined, sucursalId = undefined } = {}) {
         // Las fechas del historial son días calendario de México (UTC-6).
         // Construir los límites explícitamente evita que el huso horario del
         // servidor convierta una visita nocturna al día siguiente.
@@ -44,10 +53,10 @@ export class VisitaDao extends BaseDao {
         }
 
         return this.model.findMany({
-            where: {
+            where: this.aplicarFiltrosContexto({
                 deletedAt: null,
                 fechaHora: { gte: inicio, lte: fin }
-            },
+            }, empresaId, sucursalId),
             include: this.#include,
             orderBy: { fechaHora: 'desc' },
             omit: this.omit

@@ -64,7 +64,7 @@ export const autenticarUsuario = async (req, res, next) => {
             : false;
 
         const contextoActual = contextStorage.getStore() || { empresaId, sucursalId: 1 };
-        let sucursalEfectiva = contextoActual.sucursalId ?? 1;
+        let sucursalEfectiva = 'sucursalId' in contextoActual ? contextoActual.sucursalId : 1;
 
         let roles = [];
         let clienteId = null;

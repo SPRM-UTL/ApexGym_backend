@@ -45,7 +45,11 @@ export class ClienteMembresiaController extends BaseController {
                 throw new Error('ID de cliente no válido');
             }
 
-            const historial = await this.dao.getHistorialPorCliente(clienteId);
+            const historial = await this.dao.getHistorialPorCliente(
+                clienteId,
+                this.obtenerEmpresaId(req),
+                this.obtenerSucursalId(req)
+            );
             return this.respuestaExito(res, historial, 'Historial de membresías obtenido exitosamente');
         } catch (error) {
             return this.respuestaError(res, error);
@@ -59,7 +63,11 @@ export class ClienteMembresiaController extends BaseController {
                 throw new Error('ID de cliente no válido');
             }
 
-            const activa = await this.dao.getActivaPorCliente(clienteId);
+            const activa = await this.dao.getActivaPorCliente(
+                clienteId,
+                this.obtenerEmpresaId(req),
+                this.obtenerSucursalId(req)
+            );
             return this.respuestaExito(res, activa, 'Membresía activa obtenida exitosamente');
         } catch (error) {
             return this.respuestaError(res, error);
@@ -74,7 +82,10 @@ export class ClienteMembresiaController extends BaseController {
                 throw new Error('ID de membresía no válido');
             }
 
-            const membresiaAnterior = await this.dao.getById(id);
+            const empresaId = this.obtenerEmpresaId(req);
+            const sucursalId = this.obtenerSucursalId(req);
+
+            const membresiaAnterior = await this.dao.getById(id, empresaId, sucursalId);
             if (!membresiaAnterior) {
                 return this.respuestaNoEncontrado(res, 'La membresía no existe');
             }
@@ -105,19 +116,42 @@ export class ClienteMembresiaController extends BaseController {
                 throw new Error('ID no válido');
             }
 
-            let estadoCancelada = await prisma.estadoMembresia.findFirst({ where: { nombre: 'Cancelada' } });
+            const empresaId = this.obtenerEmpresaId(req);
+            const sucursalId = this.obtenerSucursalId(req);
+
+            const existente = await this.dao.getById(id, empresaId, sucursalId);
+            if (!existente) {
+                return this.respuestaNoEncontrado(res, 'La membresía no existe');
+            }
+
+            let estadoCancelada = await prisma.estadoMembresia.findFirst({
+                where: {
+                    nombre: 'Cancelada',
+                    ...(empresaId ? { empresaId: Number(empresaId) } : {}),
+                },
+            });
             if (!estadoCancelada) {
                 estadoCancelada = await prisma.estadoMembresia.create({
-                    data: { nombre: 'Cancelada', descripcion: 'Membresía cancelada' }
+                    data: {
+                        nombre: 'Cancelada',
+                        descripcion: 'Membresía cancelada',
+                        ...(empresaId ? { empresaId: Number(empresaId) } : {}),
+                        ...(sucursalId && sucursalId !== 'todas' ? { sucursalId: Number(sucursalId) } : {}),
+                    }
                 });
             }
 
-            const registro = await this.dao.update(id, {
-                estadoMembresiaId: estadoCancelada.id,
-                renovacionAutomatica: false
-            });
+            const registro = await this.dao.update(
+                id,
+                {
+                    estadoMembresiaId: estadoCancelada.id,
+                    renovacionAutomatica: false
+                },
+                empresaId,
+                sucursalId
+            );
 
-            const registroCompleto = await this.dao.getById(registro.id);
+            const registroCompleto = await this.dao.getById(registro.id, empresaId, sucursalId);
             return this.respuestaExito(res, registroCompleto, 'Membresía cancelada correctamente');
         } catch (error) {
             return this.respuestaError(res, error);
@@ -130,7 +164,11 @@ export class ClienteMembresiaController extends BaseController {
             if (isNaN(id)) {
                 throw new Error('ID no válido');
             }
-            const registro = await this.dao.delete(id);
+            const registro = await this.dao.delete(
+                id,
+                this.obtenerEmpresaId(req),
+                this.obtenerSucursalId(req)
+            );
             return this.respuestaExito(res, registro, 'Membresía eliminada correctamente');
         } catch (error) {
             return this.respuestaError(res, error);
@@ -153,19 +191,24 @@ export class ClienteMembresiaController extends BaseController {
             if (!cliente) {
                 return this.respuestaExito(
                     res,
-                    { cliente: null, membresiaActiva: null, historial: [] },
+                    { cliente: null, membresiaActiva: null, membresiasProgramadas: [], historial: [] },
                     'Sin perfil de cliente asociado'
                 );
             }
 
-            const membresiaActiva = await this.dao.getActivaPorCliente(cliente.id);
-            const historial = await this.dao.getHistorialPorCliente(cliente.id);
+            await this.dao.sincronizarEstadosVencidos();
+            const [membresiaActiva, membresiasProgramadas, historial] = await Promise.all([
+                this.dao.getActivaPorCliente(cliente.id, cliente.empresaId, null, { omitirSincronizacion: true }),
+                this.dao.getProgramadasPorCliente(cliente.id, cliente.empresaId, null, { omitirSincronizacion: true }),
+                this.dao.getHistorialPorCliente(cliente.id, cliente.empresaId, null, { omitirSincronizacion: true }),
+            ]);
 
             return this.respuestaExito(
                 res,
                 {
                     cliente,
                     membresiaActiva: membresiaActiva || null,
+                    membresiasProgramadas: membresiasProgramadas || [],
                     historial: historial || []
                 },
                 'Información de membresía cargada con éxito'
