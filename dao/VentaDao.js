@@ -785,25 +785,6 @@ async expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual = new Date(), { for
     if (!(esReservaMostrador && forzarExpiracionReserva) && venceEn > fechaActual) return false;
 
 
-    await this.ajustarStock(tx, venta.detalleVenta, []);
-    if (tx.movimientoCaja?.updateMany) {
-        await tx.movimientoCaja.updateMany({
-            where: { ventaId: venta.id, origen: 'COBRO_VENTA', deletedAt: null },
-            data: { estado: 'CANCELADO', deletedAt: new Date() },
-        });
-    }
-    const motivo = esReservaMostrador
-        ? (forzarExpiracionReserva
-            ? 'Reserva vencida por cierre de caja de la sucursal'
-            : 'Reserva vencida: el cliente no realizó el pago el mismo día')
-        : 'Pago no completado: venció el enlace de Mercado Pago';
-    await tx.venta.update({
-        where: { id: venta.id },
-        data: {
-            estado: 'cancelada',
-            motivoCancelacion: motivo,
-        },
-    });
     const transaccionExpirada = await tx.transaccionPago.updateMany({
         where: { id: transaccion.id, deletedAt: null, estado: { not: 'APROBADO' } },
         data: {
@@ -816,11 +797,16 @@ async expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual = new Date(), { for
     });
     if (transaccionExpirada.count !== 1) return false;
 
+    const motivo = esReservaMostrador
+        ? (forzarExpiracionReserva
+            ? 'Reserva vencida por cierre de caja de la sucursal'
+            : 'Reserva vencida: el cliente no realizó el pago el mismo día')
+        : 'Pago no completado: venció el enlace de Mercado Pago';
     const ventaCancelada = await tx.venta.updateMany({
         where: { id: venta.id, estado: 'pendiente_pago', deletedAt: null },
         data: {
             estado: 'cancelada',
-            motivoCancelacion: 'Pago no completado: vencio el enlace de Mercado Pago',
+            motivoCancelacion: motivo,
         },
     });
     if (ventaCancelada.count !== 1) {
@@ -973,15 +959,12 @@ async resolverPagoMercadoPago(paymentData, empresaId = null) {
                 },
             });
             
-            await this.ajustarStock(tx, venta.detalleVenta, []);
-            if (tx.movimientoCaja?.updateMany) {
-                await tx.movimientoCaja.updateMany({
-                    where: { ventaId: venta.id, origen: 'COBRO_VENTA', deletedAt: null },
-                    data: { estado: 'CANCELADO', deletedAt: new Date() },
-                });
+            if (transaccionExpirada.count !== 1) {
+                return { procesado: false, estado: transaccion.estado };
             }
-            await tx.venta.update({
-                where: { id: venta.id },
+
+            const ventaCancelada = await tx.venta.updateMany({
+                where: { id: venta.id, estado: 'pendiente_pago', deletedAt: null },
                 data: {
                     estado: 'cancelada',
                     motivoCancelacion: 'Pago no completado: vencio el enlace de Mercado Pago',
@@ -990,7 +973,6 @@ async resolverPagoMercadoPago(paymentData, empresaId = null) {
             if (ventaCancelada.count !== 1) {
                 throw new Error('La venta cambio mientras se intentaba expirar el pago.');
             }
-
             await this.ajustarStock(tx, venta.detalleVenta, []);
             await anularMovimientoCobroDigitalPendiente(
                 tx,
