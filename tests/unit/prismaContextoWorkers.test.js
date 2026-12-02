@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseError } from '@tidbcloud/serverless';
 import {
     BaseDao,
+    crearConfiguracionDbLocal,
     crearPrismaParaRequest,
     obtenerPrismaActual,
     pool,
@@ -336,4 +337,29 @@ test('crearPrismaParaRequest reutiliza singleton por isolate sin reconstruir WAS
             process.env.DATABASE_URL = prevUrl;
         }
     }
+});
+
+test('crearConfiguracionDbLocal habilita TLS 1.2 + SNI servername para TiDB y soporta fallback a DATABASE_URL', () => {
+    const cfgUrl = crearConfiguracionDbLocal({
+        DATABASE_URL: 'mysql://user1:pass1@gateway01.us-east-1.prod.aws.tidbcloud.com:4000/apexgym',
+    });
+    assert.equal(cfgUrl.host, 'gateway01.us-east-1.prod.aws.tidbcloud.com');
+    assert.equal(cfgUrl.port, 4000);
+    assert.equal(cfgUrl.user, 'user1');
+    assert.equal(cfgUrl.password, 'pass1');
+    assert.equal(cfgUrl.database, 'apexgym');
+    assert.deepEqual(cfgUrl.ssl, {
+        minVersion: 'TLSv1.2',
+        servername: 'gateway01.us-east-1.prod.aws.tidbcloud.com',
+        rejectUnauthorized: false,
+    });
+
+    const cfgLocal = crearConfiguracionDbLocal({
+        DB_HOST: 'localhost',
+        DB_PORT: '3306',
+        DB_USER: 'root',
+        DB_PASSWORD: '123',
+        DB_NAME: 'apexgym',
+    });
+    assert.equal(cfgLocal.ssl, undefined);
 });
