@@ -7,6 +7,7 @@ import { api } from './rutas/api.js';
 import cookieParser from 'cookie-parser';
 import { contextoMiddleware } from './middleware/contextoMiddleware.js';
 import { ventaDao } from './dao/VentaDao.js';
+import './services/firebaseAdmin.js';
 
 const __filename = import.meta.url ? fileURLToPath(import.meta.url) : '';
 const __dirname = __filename ? path.dirname(__filename) : process.cwd();
@@ -21,6 +22,7 @@ const allowedOrigins = [
     'http://127.0.0.1:5174',
     'http://localhost:5175',
     'http://127.0.0.1:5175',
+    'http://10.21.160.168:5173',
 ].filter(Boolean);
 
 app.use(cors({

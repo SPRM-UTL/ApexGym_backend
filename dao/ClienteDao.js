@@ -32,11 +32,46 @@ export class ClienteDao extends BaseDao {
         });
     }
 
+    async getByUser(usuarioId) {
+        return this.model.findFirst({
+            where: {
+                usuarioId: Number(usuarioId),
+                deletedAt: null,
+            },
+            include: {
+                estadoCliente: true
+            },
+            });
+    }
     async getByEmail(email) {
         return this.model.findFirst({
             where: {
                 correo: email,
                 deletedAt: null,
+            },
+            omit: this.omit
+        });
+    }
+
+    async getByCodigoQr(codigoQr) {
+        return this.model.findFirst({
+            where: {
+                codigoQr: String(codigoQr).trim(),
+                deletedAt: null,
+            },
+            include: {
+                estadoCliente: true
+            },
+            omit: this.omit
+        });
+    }
+
+    async actualizarCodigoQr(clienteId, codigoQr) {
+        return this.model.update({
+            where: { id: Number(clienteId) },
+            data: { codigoQr: String(codigoQr).trim() },
+            include: {
+                estadoCliente: true
             },
             omit: this.omit
         });
@@ -52,12 +87,14 @@ export class ClienteDao extends BaseDao {
                 { nombre: { contains: consulta } },
                 { apellidoPaterno: { contains: consulta } },
                 { apellidoMaterno: { contains: consulta } },
+                { correo: { contains: consulta } },
                 ...(palabras.length > 1 ? [{
                     AND: palabras.map((p) => ({
                         OR: [
                             { nombre: { contains: p } },
                             { apellidoPaterno: { contains: p } },
                             { apellidoMaterno: { contains: p } },
+                            { correo: { contains: p } },
                         ],
                     })),
                 }] : []),
@@ -70,6 +107,7 @@ export class ClienteDao extends BaseDao {
             nombre: true,
             apellidoPaterno: true,
             apellidoMaterno: true,
+            correo: true,
         };
 
         const [registros, total] = await Promise.all([
@@ -90,16 +128,32 @@ export class ClienteDao extends BaseDao {
      * contenga el término de búsqueda. Máximo 20 resultados.
      * @param {string} termino
      */
-    async buscarPorNombre(termino, { sucursalId: _sucursalId = null } = {}) {
+    async buscarPorNombre(termino, { empresaId = undefined, sucursalId = undefined } = {}) {
+        const consulta = String(termino ?? '').trim();
+        const idNumerico = /^\d+$/.test(consulta.replace('#', '')) ? Number(consulta.replace('#', '')) : null;
+        const palabras = consulta.split(/\s+/).filter(Boolean);
         return this.model.findMany({
-            where: {
+            where: this.aplicarFiltrosContexto({
                 deletedAt: null,
                 OR: [
-                    { nombre:          { contains: termino } },
-                    { apellidoPaterno: { contains: termino } },
-                    { apellidoMaterno: { contains: termino } },
+                    { nombre:          { contains: consulta } },
+                    { apellidoPaterno: { contains: consulta } },
+                    { apellidoMaterno: { contains: consulta } },
+                    { correo:          { contains: consulta } },
+                    { telefono:        { contains: consulta } },
+                    { codigoQr:        { contains: consulta } },
+                    ...(Number.isSafeInteger(idNumerico) && idNumerico > 0 ? [{ id: idNumerico }] : []),
+                    ...(palabras.length > 1 ? [{
+                        AND: palabras.map((p) => ({
+                            OR: [
+                                { nombre:          { contains: p } },
+                                { apellidoPaterno: { contains: p } },
+                                { apellidoMaterno: { contains: p } },
+                            ]
+                        }))
+                    }] : []),
                 ]
-            },
+            }, empresaId, sucursalId),
             include: { estadoCliente: true },
             orderBy: { nombre: 'asc' },
             take: 20,

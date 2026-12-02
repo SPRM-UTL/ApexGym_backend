@@ -23,6 +23,7 @@ export function calcularEfectivoEsperado({
 export async function obtenerTotalesMovimientos({
     aperturaCajaId,
     soloEfectivo = false,
+    soloValidados = true,
     client = defaultPrisma,
 }) {
     const idApertura = Number(aperturaCajaId);
@@ -33,7 +34,12 @@ export async function obtenerTotalesMovimientos({
     const whereBase = {
         aperturaCajaId: idApertura,
         deletedAt: null,
+        OR: [
+            { ventaId: null },
+            { venta: { estado: { notIn: ['cancelada', 'cancelado', 'pendiente_pago'] } } },
+        ],
         ...(soloEfectivo ? { afectaEfectivo: true } : {}),
+        ...(soloValidados ? { estado: 'VALIDADO' } : {}),
     };
 
     const [sumaEntradas, sumaSalidas] = await Promise.all([

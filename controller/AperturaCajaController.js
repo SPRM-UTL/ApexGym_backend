@@ -24,7 +24,10 @@ export class AperturaCajaController extends BaseController {
 
     obtenerAbiertas = async (req, res) => {
         try {
-            const registros = await this.dao.getAbiertas();
+            const registros = await this.dao.getAbiertas(
+                this.obtenerEmpresaId(req),
+                this.obtenerSucursalId(req)
+            );
             return this.respuestaExito(res, registros, 'Aperturas de caja abiertas obtenidas correctamente');
         } catch (error) {
             return this.respuestaError(res, error);

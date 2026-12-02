@@ -46,6 +46,12 @@ const MODELOS_SIN_SUCURSAL = new Set([
     'rolPermiso',
     'usuarioRol',
     'usuarioPermiso',
+    'venta',
+    'devolucion',
+    'detalleVenta',
+    'devolucionDetalle',
+    'dispositivo',
+    'folioVenta',
 ]);
 
 export class BaseDao {
@@ -88,7 +94,7 @@ export class BaseDao {
         const store = contextStorage.getStore();
         return {
             empresaId: store?.empresaId ?? 1,
-            sucursalId: store?.sucursalId ?? 1,
+            sucursalId: store && 'sucursalId' in store ? store.sucursalId : 1,
         };
     }
 
@@ -194,7 +200,13 @@ export class BaseDao {
     }
 
     async update(id, data, empresaId, sucursalId) {
-        const payload = this.aplicarDatosContexto(data, empresaId, sucursalId);
+        const payload = { ...data };
+        if (this.useEmpresa && payload.empresaId === undefined && empresaId !== undefined) {
+            payload.empresaId = this.resolverEmpresaId(empresaId);
+        }
+        if (this.useSucursal && payload.sucursalId === undefined && sucursalId !== undefined && sucursalId !== null && sucursalId !== 'todas') {
+            payload.sucursalId = this.resolverSucursalId(sucursalId);
+        }
 
         return this.model.update({
             where: {

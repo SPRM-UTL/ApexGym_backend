@@ -40,12 +40,35 @@ import { VisitaController } from '../controller/VisitaController.js';
 
 
 import { PagoController } from '../controller/PagoController.js';
+import { PedidoCompraController } from '../controller/PedidoCompraController.js';
+import { AlmacenController } from '../controller/AlmacenController.js';
+import { ReporteController } from '../controller/ReporteController.js';
+import { actividadEmpleadoMiddleware } from '../middleware/actividadEmpleadoMiddleware.js';
+import { notificacionRoutes } from './notificacionRoutes.js';
+import { dispositivoRoutes } from './dispositivoRoutes.js';
 
 const router = express.Router();
+router.use(actividadEmpleadoMiddleware);
+
+const esClienteRequest = (req) => {
+    return Boolean(
+        req.usuario?.esCliente ||
+        req.user?.esCliente ||
+        req.usuario?.clienteId ||
+        req.user?.clienteId ||
+        req.usuario?.roles?.some((r) => r.nombre?.toLowerCase() === 'cliente') ||
+        req.user?.roles?.some((r) => r.nombre?.toLowerCase() === 'cliente')
+    );
+};
+
+
 const uploadImagenUsuario = uploadImagen('usuarios', {
     transformation: [{ width: 800, height: 800, crop: 'limit', quality: 'auto:good' }],
 });
+const uploadImagenEmpleado = uploadImagen('empleados');
 const uploadImagenProducto = uploadImagen('productos');
+const uploadImagenServicio = uploadImagen('servicios');
+const uploadImagenMembresia = uploadImagen('mebresias');
 const usuarioController = new UsuarioController();
 const seccionController = new SeccionController();
 const rolController = new RolController();
@@ -103,10 +126,16 @@ const sucursalController = new SucursalController();
 const sucursalRoutes = express.Router();
 const pagoController = new PagoController();
 const pagoRoutes = express.Router();
+const pedidoCompraController = new PedidoCompraController();
+const pedidoCompraRoutes = express.Router();
 const asistenciaController = new AsistenciaController();
 const asistenciaRoutes = express.Router();
 const visitaController = new VisitaController();
 const visitaRoutes = express.Router();
+const almacenController = new AlmacenController();
+const almacenRoutes = express.Router();
+const reporteController = new ReporteController();
+const reporteRoutes = express.Router();
 
 // ── Rutas públicas (sin autenticación) ──────────────────────────────────────
 usuarioRoutes.post('/verificarCredenciales', usuarioController.verificarCredenciales.bind(usuarioController));
@@ -396,12 +425,14 @@ empleadoRoutes.post(
     '/',
     autenticarUsuario,
     verificarPermiso('Empleados', 'Crear'),
+    uploadImagenEmpleado,
     empleadoController.crear.bind(empleadoController)
 );
 empleadoRoutes.put(
     '/:id',
     autenticarUsuario,
     verificarPermiso('Empleados', 'Editar'),
+    uploadImagenEmpleado,
     empleadoController.actualizar.bind(empleadoController)
 );
 empleadoRoutes.delete(
@@ -447,9 +478,17 @@ CategoriaProductoRoutes.delete(
 );
 //------Productos ------------------
 productoRoutes.get(
+    '/productosClientes/traer',
+    autenticarUsuario,
+    productoController.getProductosCliente.bind(productoController)
+);
+productoRoutes.get(
     '/venta/disponibles',
     autenticarUsuario,
-    verificarPermiso('Ventas', 'Listar'),
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Ventas', 'Listar')(req, res, next);
+    },
     productoController.obtenerDisponiblesParaVenta.bind(productoController)
 );
 productoRoutes.get(
@@ -657,6 +696,18 @@ estadoClienteRoutes.delete(
 );
 
 // ── Rutas de Clientes ────────────────────────────────────────────────────────
+clienteRoutes.post(
+    '/verificarCredenciales',
+    clienteController.verificarCredenciales.bind(clienteController)
+);
+clienteRoutes.post(
+    '/verificarCorreo',
+    clienteController.verificarCorreo.bind(clienteController)
+);
+clienteRoutes.post(
+    '/registrar',
+    clienteController.registrar.bind(clienteController)
+);
 clienteRoutes.get(
     '/buscar',
     autenticarUsuario,
@@ -728,7 +779,10 @@ estadoMembresiaRoutes.delete(
 tipoMembresiaRoutes.get(
     '/venta/disponibles',
     autenticarUsuario,
-    verificarPermiso('Ventas', 'Listar'),
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Ventas', 'Listar')(req, res, next);
+    },
     tipoMembresiaController.getTiposMembresiaCliente.bind(tipoMembresiaController)
 );
 tipoMembresiaRoutes.get(
@@ -751,12 +805,14 @@ tipoMembresiaRoutes.post(
     '/',
     autenticarUsuario,
     verificarPermiso('Tipos de Membresía', 'Crear'),
+    uploadImagenMembresia,
     tipoMembresiaController.crear.bind(tipoMembresiaController)
 );
 tipoMembresiaRoutes.put(
     '/:id',
     autenticarUsuario,
     verificarPermiso('Tipos de Membresía', 'Editar'),
+    uploadImagenMembresia,
     tipoMembresiaController.actualizar.bind(tipoMembresiaController)
 );
 tipoMembresiaRoutes.delete(
@@ -852,39 +908,47 @@ clienteMembresiaRoutes.delete(
     verificarPermiso('Clientes', 'Eliminar'),
     clienteMembresiaController.eliminar.bind(clienteMembresiaController)
 );
-//---Rutas Médodos de Pago-------------------------
+//---Rutas Métodos de Pago-------------------------
+
+
 
 metodoPagoRoutes.get(
     '/activos',
     autenticarUsuario,
-    verificarPermiso('Metodos de Pago','Listar'),
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Métodos de Pago', 'Listar')(req, res, next);
+    },
     metodoPagoController.obtenerActivos.bind(metodoPagoController)
 );
 metodoPagoRoutes.get(
     '/',
     autenticarUsuario,
-    verificarPermiso('Metodos de Pago','Listar'),
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Métodos de Pago', 'Listar')(req, res, next);
+    },
     metodoPagoController.obtenerTodos.bind(metodoPagoController)
 );
 
 metodoPagoRoutes.post(
     '/',
     autenticarUsuario,
-    verificarPermiso('Metodos de Pago', 'Crear'),
+    verificarPermiso('Métodos de Pago', 'Crear'),
     metodoPagoController.crear.bind(metodoPagoController)
 );
 
 metodoPagoRoutes.put(
     '/:id',
     autenticarUsuario,
-    verificarPermiso('Metodos de Pago', 'Editar'),
+    verificarPermiso('Métodos de Pago', 'Editar'),
     metodoPagoController.actualizar.bind(metodoPagoController)
 );
 
 metodoPagoRoutes.delete(
     '/:id',
     autenticarUsuario,
-    verificarPermiso('Metodos de Pago', 'Eliminar'),
+    verificarPermiso('Métodos de Pago', 'Eliminar'),
     metodoPagoController.eliminar.bind(metodoPagoController)
 );
 
@@ -892,7 +956,10 @@ metodoPagoRoutes.delete(
 ventaRoutes.get(
     '/',
     autenticarUsuario,
-    verificarPermiso('Ventas', 'Listar'),
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Ventas', 'Listar')(req, res, next);
+    },
     ventaController.obtenerTodos.bind(ventaController)
 )
 
@@ -906,21 +973,51 @@ ventaRoutes.get(
 ventaRoutes.get(
     '/:id/pago',
     autenticarUsuario,
-    verificarPermiso('Ventas', 'Listar'),
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Ventas', 'Listar')(req, res, next);
+    },
     ventaController.consultarEstadoPago.bind(ventaController)
 )
 
 ventaRoutes.post(
-    '/:id/pago/checkout',
+    '/sincronizar-offline',
     autenticarUsuario,
     verificarPermiso('Ventas', 'Crear'),
+    ventaController.sincronizarOffline.bind(ventaController)
+);
+
+ventaRoutes.post(
+    '/validar-entrega-qr',
+    autenticarUsuario,
+    verificarPermiso('Ventas', 'Listar'),
+    ventaController.validarEntregaQr.bind(ventaController)
+);
+
+ventaRoutes.patch(
+    '/:id/entregar',
+    autenticarUsuario,
+    verificarPermiso('Ventas', 'Editar'),
+    ventaController.confirmarEntrega.bind(ventaController)
+);
+
+ventaRoutes.post(
+    '/:id/pago/checkout',
+    autenticarUsuario,
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Ventas', 'Crear')(req, res, next);
+    },
     ventaController.crearCheckoutPago.bind(ventaController)
 )
 
 ventaRoutes.get(
     '/:id',
     autenticarUsuario,
-    verificarPermiso('Ventas', 'Listar'),
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Ventas', 'Listar')(req, res, next);
+    },
     ventaController.obtenerPorId.bind(ventaController)
 )
 
@@ -948,7 +1045,10 @@ ventaRoutes.post(
 ventaRoutes.post(
     '/',
     autenticarUsuario,
-    verificarPermiso('Ventas', 'Crear'),
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Ventas', 'Crear')(req, res, next);
+    },
     ventaController.create.bind(ventaController)
 )
 
@@ -963,7 +1063,10 @@ ventaRoutes.post(
 servicioRoutes.get(
     '/venta/disponibles',
     autenticarUsuario,
-    verificarPermiso('Ventas', 'Listar'),
+    (req, res, next) => {
+        if (esClienteRequest(req)) return next();
+        return verificarPermiso('Ventas', 'Listar')(req, res, next);
+    },
     servicioController.obtenerDisponiblesParaVenta.bind(servicioController)
 );
 servicioRoutes.get(
@@ -990,6 +1093,7 @@ servicioRoutes.post(
     '/',
     autenticarUsuario,
     verificarPermiso('Servicios', 'Crear'),
+    uploadImagenServicio,
     servicioController.crear.bind(servicioController)
 );
 
@@ -997,6 +1101,7 @@ servicioRoutes.put(
     '/:id',
     autenticarUsuario,
     verificarPermiso('Servicios', 'Editar'),
+    uploadImagenServicio,
     servicioController.actualizar.bind(servicioController)
 );
 
@@ -1013,6 +1118,12 @@ servicioRoutes.get(
 );
 
 // ── Rutas de Empresa ─────────────────────────────────────────────────────────
+empresaRoutes.get(
+    '/info-ticket',
+    autenticarUsuario,
+    empresaController.obtenerInfoTicket.bind(empresaController)
+);
+
 empresaRoutes.get(
     '/actual',
     autenticarUsuario,
@@ -1059,6 +1170,13 @@ sucursalRoutes.get(
 );
 
 sucursalRoutes.get(
+    '/disponibles',
+    autenticarUsuario,
+    verificarPermiso('Sucursales', 'Cambiar sucursal'),
+    sucursalController.obtenerDisponibles.bind(sucursalController)
+);
+
+sucursalRoutes.get(
     '/',
     autenticarUsuario,
     verificarPermiso('Sucursales', 'Listar'),
@@ -1097,6 +1215,32 @@ router.use('/sucursal', sucursalRoutes);
 router.use('/sucursales', sucursalRoutes);
 
 // ── Rutas de Asistencias ────────────────────────────────────────────────────
+asistenciaRoutes.get(
+    '/mi-qr',
+    autenticarUsuario,
+    asistenciaController.obtenerMiQr.bind(asistenciaController)
+);
+
+asistenciaRoutes.post(
+    '/mi-qr/regenerar',
+    autenticarUsuario,
+    asistenciaController.regenerarMiQr.bind(asistenciaController)
+);
+
+asistenciaRoutes.post(
+    '/validar-qr',
+    autenticarUsuario,
+    verificarPermiso('Accesos y Visitas', 'Listar'),
+    asistenciaController.validarQr.bind(asistenciaController)
+);
+
+asistenciaRoutes.post(
+    '/escanear-acceso',
+    autenticarUsuario,
+    verificarPermiso('Accesos y Visitas', 'Crear'),
+    asistenciaController.escanearAcceso.bind(asistenciaController)
+);
+
 asistenciaRoutes.get(
     '/',
     autenticarUsuario,
@@ -1207,6 +1351,124 @@ router.use('/metodos-pago',metodoPagoRoutes);
 router.use('/ventas', ventaRoutes)
 router.use('/metodos-pago', metodoPagoRoutes);
 router.use('/servicios', servicioRoutes);
+router.use('/asistencias', asistenciaRoutes);
+router.use('/visitas', visitaRoutes);
+router.use('/notificaciones', notificacionRoutes);
+router.use('/dispositivos', dispositivoRoutes);
+
+// ─── Pedidos de compra (Android -> validación web -> suma a inventario) ───────
+pedidoCompraRoutes.get(
+    '/',
+    autenticarUsuario,
+    verificarPermiso('Pedidos de Compra', 'Listar'),
+    pedidoCompraController.obtenerTodos.bind(pedidoCompraController)
+);
+pedidoCompraRoutes.get(
+    '/:id',
+    autenticarUsuario,
+    verificarPermiso('Pedidos de Compra', 'Listar'),
+    pedidoCompraController.obtenerPorId.bind(pedidoCompraController)
+);
+pedidoCompraRoutes.post(
+    '/',
+    autenticarUsuario,
+    verificarPermiso('Pedidos de Compra', 'Crear'),
+    pedidoCompraController.crear.bind(pedidoCompraController)
+);
+pedidoCompraRoutes.post(
+    '/:id/aprobar',
+    autenticarUsuario,
+    verificarPermiso('Pedidos de Compra', 'Editar'),
+    pedidoCompraController.aprobar.bind(pedidoCompraController)
+);
+pedidoCompraRoutes.post(
+    '/:id/rechazar',
+    autenticarUsuario,
+    verificarPermiso('Pedidos de Compra', 'Editar'),
+    pedidoCompraController.rechazar.bind(pedidoCompraController)
+);
+
+router.use('/pedidos-compra', pedidoCompraRoutes);
+
+// ─── Multialmacenes por sucursal ────────────────────────────────────────────
+almacenRoutes.get(
+    '/',
+    autenticarUsuario,
+    verificarPermiso('Almacenes', 'Listar'),
+    almacenController.obtenerTodos.bind(almacenController)
+);
+almacenRoutes.post(
+    '/transferir',
+    autenticarUsuario,
+    verificarPermiso('Almacenes', 'Editar'),
+    almacenController.transferirStock.bind(almacenController)
+);
+almacenRoutes.post(
+    '/',
+    autenticarUsuario,
+    verificarPermiso('Almacenes', 'Crear'),
+    almacenController.crear.bind(almacenController)
+);
+almacenRoutes.get(
+    '/:id/inventario',
+    autenticarUsuario,
+    verificarPermiso('Almacenes', 'Listar'),
+    almacenController.obtenerInventario.bind(almacenController)
+);
+almacenRoutes.put(
+    '/:id/inventario/:productoId',
+    autenticarUsuario,
+    verificarPermiso('Almacenes', 'Editar'),
+    almacenController.ajustarStock.bind(almacenController)
+);
+almacenRoutes.get(
+    '/:id',
+    autenticarUsuario,
+    verificarPermiso('Almacenes', 'Listar'),
+    almacenController.obtenerPorId.bind(almacenController)
+);
+almacenRoutes.put(
+    '/:id',
+    autenticarUsuario,
+    verificarPermiso('Almacenes', 'Editar'),
+    almacenController.actualizar.bind(almacenController)
+);
+almacenRoutes.delete(
+    '/:id',
+    autenticarUsuario,
+    verificarPermiso('Almacenes', 'Eliminar'),
+    almacenController.eliminar.bind(almacenController)
+);
+
+router.use('/almacenes', almacenRoutes);
+
+// ─── Dashboard y Reportes ───────────────────────────────────────────────────
+reporteRoutes.get(
+    '/resumen',
+    autenticarUsuario,
+    verificarPermiso('Dashboard y Reportes', 'Listar'),
+    reporteController.obtenerResumen.bind(reporteController)
+);
+reporteRoutes.get(
+    '/ventas',
+    autenticarUsuario,
+    verificarPermiso('Dashboard y Reportes', 'Listar'),
+    reporteController.obtenerVentas.bind(reporteController)
+);
+reporteRoutes.get(
+    '/rendimiento',
+    autenticarUsuario,
+    verificarPermiso('Dashboard y Reportes', 'Listar'),
+    reporteController.obtenerRendimiento.bind(reporteController)
+);
+reporteRoutes.get(
+    '/top-productos',
+    autenticarUsuario,
+    verificarPermiso('Dashboard y Reportes', 'Listar'),
+    reporteController.obtenerTopProductos.bind(reporteController)
+);
+
+router.use('/reportes', reporteRoutes);
 
 // ─── Webhook de Mercado Pago para el flujo de ventas ────────────────────────
 pagoRoutes.post('/webhook', pagoController.recibirWebhook.bind(pagoController));

@@ -19,6 +19,11 @@
       "nombre": "Eliminar",
       "descripcion": "Eliminar registros",
       "metodo": "DELETE"
+    },
+    {
+      "nombre": "Cambiar sucursal",
+      "descripcion": "Cambiar entre sucursales disponibles",
+      "metodo": "GET"
     }
   ],
   "secciones": [
@@ -28,6 +33,16 @@
       "imagenUrl": "https://images.unsplash.com/photo-1542744173-8e7e53415bb0?w=800&q=80",
       "imagenPublicId": null,
       "modulos": [
+        {
+          "nombre": "Dashboard y Reportes",
+          "descripcion": "Panel ejecutivo, reportes de ventas, rendimiento laboral y top de productos",
+          "imagenUrl": "https://images.unsplash.com/photo-1551288049-bebda4e38f71?w=400&q=80",
+          "imagenPublicId": null,
+          "acciones": [
+            "Listar"
+          ],
+          "orden": 1
+        },
         {
           "nombre": "Usuarios",
           "descripcion": "Gestión de usuarios del sistema",
@@ -87,198 +102,10 @@
             "Listar",
             "Crear",
             "Editar",
-            "Eliminar"
+            "Eliminar",
+            "Cambiar sucursal"
           ],
           "orden": 5
-        }
-        
-      ]
-    },
-    {
-      "nombre": "Rendimiento Laboral",
-      "descripcion": "Catálogos para el seguimiento del rendimiento laboral",
-      "imagenUrl": "https://images.unsplash.com/photo-1571019613454-1cb2f99b2d8b?w=800&q=80",
-      "imagenPublicId": null,
-      "modulos": [
-        {
-          "nombre": "Tipos de Actividad",
-          "descripcion": "Gestión de tipos de actividad laboral",
-          "imagenUrl": "https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        }
-      ]
-    },
-    {
-      "nombre": "Ventas y Caja",
-      "descripcion": "Gestión de ventas, aperturas y movimiento de cajas",
-      "imagenUrl": "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?w=800&q=80",
-      "imagenPublicId": null,
-      "modulos": [
-        {
-          "nombre": "Cajas",
-          "descripcion": "Gestión de cajas del establecimiento",
-          "imagenUrl": "https://images.unsplash.com/photo-1554224155-6726b3ff858f?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Apertura de Caja",
-          "descripcion": "Registro de apertura de turno y fondo de caja",
-          "imagenUrl": "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Movimientos de Caja",
-          "descripcion": "Entradas y salidas manuales de efectivo durante el turno",
-          "imagenUrl": "https://images.unsplash.com/photo-1554224155-6726b3ff858f?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Corte de Caja",
-          "descripcion": "Arqueo final, cálculo de faltantes/sobrantes y cierre de turno",
-          "imagenUrl": "https://images.unsplash.com/photo-1579621970795-87facc2f976d?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Métodos de Pago",
-          "descripcion": "Diferentes métodos de pago",
-          "imagenUrl": "https://images.unsplash.com/photo-1497366216548-37526070297c?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Servicios",
-          "descripcion": "Gestión de servicios del gimnasio",
-          "imagenUrl": "https://images.unsplash.com/photo-1574680096145-d05b474e2155?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        }
-      ]
-    },
-    {
-      "nombre": "Empleados",
-      "descripcion": "Gestión de personal, puestos, áreas y estados laborales",
-      "imagenUrl": "https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?w=800&q=80",
-      "imagenPublicId": null,
-      "modulos": [
-        {
-          "nombre": "Áreas de Trabajo",
-          "descripcion": "Gestión de áreas de trabajo",
-          "imagenUrl": "https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Puestos",
-          "descripcion": "Gestión de puestos de trabajo",
-          "imagenUrl": "https://images.unsplash.com/photo-1497366216548-37526070297c?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Estados de Empleado",
-          "descripcion": "Gestión de estados de empleados",
-          "imagenUrl": "https://images.unsplash.com/photo-1553877522-43269d4ea984?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Empleados",
-          "descripcion": "Gestión de la información del personal",
-          "imagenUrl": "https://images.unsplash.com/photo-1571019613454-1cb2f99b2d8b?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        }
-      ]
-    },
-    {
-      "nombre": "Inventario",
-      "descripcion": "Gestión de productos y categorías",
-      "imagenUrl": "https://images.unsplash.com/photo-1584735935682-2f2b69dff9d2?w=800&q=80",
-      "imagenPublicId": null,
-      "modulos": [
-        {
-          "nombre": "Categorías de Productos",
-          "descripcion": "Administración de categorías de productos",
-          "imagenUrl": "https://images.unsplash.com/photo-1584735935682-2f2b69dff9d2?w=800&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Productos",
-          "descripcion": "Administración de productos",
-          "imagenUrl": "https://images.unsplash.com/photo-1584735935682-2f2b69dff9d2?w=800&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
         }
       ]
     },
@@ -361,6 +188,7 @@
           "acciones": [
             "Listar",
             "Crear",
+            "Editar",
             "Eliminar"
           ],
           "orden": 6
@@ -554,6 +382,32 @@
             "Eliminar"
           ],
           "orden": 2
+        },
+        {
+          "nombre": "Almacenes",
+          "descripcion": "Gestión de almacenes, existencias por ubicación y transferencias entre almacenes",
+          "imagenUrl": "https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?w=400&q=80",
+          "imagenPublicId": null,
+          "acciones": [
+            "Listar",
+            "Crear",
+            "Editar",
+            "Eliminar"
+          ],
+          "orden": 3
+        },
+        {
+          "nombre": "Pedidos de Compra",
+          "descripcion": "Revisión, aprobación y seguimiento de pedidos de compra de inventario",
+          "imagenUrl": "https://images.unsplash.com/photo-1553413077-190dd305871c?w=400&q=80",
+          "imagenPublicId": null,
+          "acciones": [
+            "Listar",
+            "Crear",
+            "Editar",
+            "Eliminar"
+          ],
+          "orden": 4
         }
       ],
       "orden": 5
@@ -590,162 +444,6 @@
           "nombre": "Registro de ventas",
           "descripcion": "Gestión de ventas",
           "imagenUrl": null,
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        }
-      ]
-    },
-    {
-      "nombre": "Empleados",
-      "descripcion": "Gestión de personal, puestos, áreas y estados laborales",
-      "imagenUrl": "https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?w=800&q=80",
-      "imagenPublicId": null,
-      "modulos": [
-        {
-          "nombre": "Áreas de Trabajo",
-          "descripcion": "Gestión de áreas de trabajo",
-          "imagenUrl": "https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Puestos",
-          "descripcion": "Gestión de puestos de trabajo",
-          "imagenUrl": "https://images.unsplash.com/photo-1497366216548-37526070297c?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Estados de Empleado",
-          "descripcion": "Gestión de estados de empleados",
-          "imagenUrl": "https://images.unsplash.com/photo-1553877522-43269d4ea984?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Empleados",
-          "descripcion": "Gestión de la información del personal",
-          "imagenUrl": "https://images.unsplash.com/photo-1571019613454-1cb2f99b2d8b?w=400&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        }
-      ]
-    },
-    {
-      "nombre": "Inventario",
-      "descripcion": "Gestión de productos y categorías",
-      "imagenUrl": "https://images.unsplash.com/photo-1584735935682-2f2b69dff9d2?w=800&q=80",
-      "imagenPublicId": null,
-      "modulos": [
-        {
-          "nombre": "Categorías de Productos",
-          "descripcion": "Administración de categorías de productos",
-          "imagenUrl": "https://images.unsplash.com/photo-1584735935682-2f2b69dff9d2?w=800&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Productos",
-          "descripcion": "Administración de productos",
-          "imagenUrl": "https://images.unsplash.com/photo-1584735935682-2f2b69dff9d2?w=800&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        }
-      ]
-    },
-    {
-      "nombre": "Gestión de Clientes",
-      "descripcion": "Módulos operativos de clientes",
-      "imagenUrl": "https://img.magnific.com/foto-gratis/vista-superior-hombre-negocios-oficina-corporativa-sentado-escritorio-escribiendo-computadora-portatil-trabajando-estadisticas-financieras-estrategia-comercial_482257-2145.jpg?t=st=1790441722~exp=1790445322~hmac=2c124143aedb69b4d577484d6e0fe21bee725fe5539f78a920d9290276c234d1&w=1060",
-      "imagenPublicId": null,
-      "modulos": [
-        {
-          "nombre": "Clientes",
-          "descripcion": "Administración de clientes del gimnasio",
-          "imagenUrl": "https://img.freepik.com/foto-gratis/joven-atractiva-haciendo-ejercicio-gimnasio_1139-715.jpg",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Estados de Cliente",
-          "descripcion": "Catálogo de estados de clientes",
-          "imagenUrl": "https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=800&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Tipos de Membresía",
-          "descripcion": "Planes de membresía disponibles",
-          "imagenUrl": "https://images.unsplash.com/photo-1540497077202-7c8a3999166f?w=800&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Estados de Membresía",
-          "descripcion": "Catálogo de estados de membresía",
-          "imagenUrl": "https://images.unsplash.com/photo-1571019614242-c5c5dee9f50b?w=800&q=80",
-          "imagenPublicId": null,
-          "acciones": [
-            "Listar",
-            "Crear",
-            "Editar",
-            "Eliminar"
-          ]
-        },
-        {
-          "nombre": "Tipos de Visita",
-          "descripcion": "Catálogo de accesos temporales",
-          "imagenUrl": "https://images.unsplash.com/photo-1517836357463-d25dfeac3438?w=800&q=80",
           "imagenPublicId": null,
           "acciones": [
             "Listar",
@@ -873,41 +571,56 @@
       {
         "puesto": "Recepcionista",
         "area": "Recepción",
-        "estado": "Activo",
+        "estadoEmpleado": "Activo",
         "usuarioEmail": "recepcion@apexgym.com",
         "nombre": "Ana",
         "apellidoPaterno": "López",
         "apellidoMaterno": "García",
         "telefono": "4771234501",
         "correo": "ana.lopez@apexgym.com",
-        "direccion": "Blvd. La Luz 120, León, Gto.",
+        "calle": "Blvd. La Luz",
+        "numeroExterior": "120",
+        "colonia": "Brisas del Carmen",
+        "codigoPostal": "37297",
+        "municipio": "León",
+        "estado": "Guanajuato",
         "fechaNacimiento": "1996-03-14",
         "fechaIngreso": "2024-02-01"
       },
       {
         "puesto": "Cajero",
         "area": "Recepción",
-        "estado": "Activo",
+        "estadoEmpleado": "Activo",
         "usuarioEmail": "cajero@apexgym.com",
         "nombre": "Luis",
         "apellidoPaterno": "Hernández",
         "apellidoMaterno": "Ríos",
         "telefono": "4771234502",
         "correo": "luis.hernandez@apexgym.com",
-        "direccion": "Calle Madero 45, León, Gto.",
+        "calle": "Calle Madero",
+        "numeroExterior": "45",
+        "colonia": "Centro",
+        "codigoPostal": "37000",
+        "municipio": "León",
+        "estado": "Guanajuato",
         "fechaNacimiento": "1992-11-02",
         "fechaIngreso": "2023-08-15"
       },
       {
         "puesto": "Entrenador",
         "area": "Piso de entrenamiento",
-        "estado": "Vacaciones",
+        "estadoEmpleado": "Vacaciones",
         "nombre": "Mariana",
         "apellidoPaterno": "Soto",
         "apellidoMaterno": "Vega",
         "telefono": "4771234503",
         "correo": "mariana.soto@apexgym.com",
-        "direccion": "Av. Panorama 880, León, Gto.",
+        "calle": "Av. Panorama",
+        "numeroExterior": "880",
+        "colonia": "Panorama",
+        "codigoPostal": "37160",
+        "municipio": "León",
+        "estado": "Guanajuato",
         "fechaNacimiento": "1994-07-21",
         "fechaIngreso": "2025-01-06"
       }
@@ -1026,11 +739,7 @@
         "fechaRegistro": "2026-11-12"
       }
     ],
-    "visitas": [
-      { "clave": "visita-andrea", "nombreVisitante": "Andrea Guzmán", "tipo": "Pase de día", "costo": "80.00", "fechaHora": "2026-11-12T10:20:00-06:00", "observaciones": "Visita de prueba en horario matutino" },
-      { "clave": "visita-roberto", "nombreVisitante": "Roberto Salinas", "tipo": "Pase de semana", "costo": "350.00", "fechaHora": "2026-11-11T16:45:00-06:00", "observaciones": "Pase semanal pagado en efectivo" },
-      { "clave": "visita-irene", "nombreVisitante": "Irene Campos", "tipo": "Clase de prueba", "costo": "0.00", "fechaHora": "2026-11-10T19:00:00-06:00", "observaciones": "Clase de spinning de cortesía" }
-    ],
+    "visitas": [],
     "aperturasCaja": [
       {
         "clave": "apertura-recepcion-abierta",
