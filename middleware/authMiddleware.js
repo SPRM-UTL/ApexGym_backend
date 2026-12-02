@@ -55,9 +55,6 @@ export const autenticarUsuario = async (req, res, next) => {
 
         const usuarioId = resultado.token.usuario?.id;
         const empresaId = resultado.token.usuario?.empresaId ?? 1;
-        const puedeCambiarSucursal = usuarioId
-            ? await permisoDao.tienePermiso(usuarioId, 'Sucursales', 'Cambiar sucursal', 'GET')
-            : false;
 
         const contextoActual = contextStorage.getStore() || { empresaId, sucursalId: 1 };
         let sucursalEfectiva = 'sucursalId' in contextoActual ? contextoActual.sucursalId : 1;
@@ -66,25 +63,35 @@ export const autenticarUsuario = async (req, res, next) => {
         let clienteId = null;
         let esCliente = false;
         let empleadoId = null;
+        let puedeCambiarSucursal = false;
 
         if (usuarioId) {
-            const rolesUsuario = await prisma.usuarioRol.findMany({
-                where: { usuarioId },
-                include: { rol: true }
-            });
-            roles = rolesUsuario.map((ur) => ur.rol).filter(Boolean);
+            const [rolesUsuario, cliente, empleado] = await Promise.all([
+                prisma.usuarioRol.findMany({
+                    where: { usuarioId, deletedAt: null },
+                    include: { rol: true }
+                }),
+                prisma.cliente.findFirst({
+                    where: { usuarioId, deletedAt: null },
+                    select: { id: true }
+                }),
+                prisma.empleado.findFirst({
+                    where: { usuarioId, deletedAt: null },
+                    select: { id: true, sucursalId: true },
+                }),
+            ]);
 
-            const cliente = await prisma.cliente.findFirst({
-                where: { usuarioId, deletedAt: null },
-                select: { id: true }
-            });
+            roles = rolesUsuario.map((ur) => ur.rol).filter(Boolean);
+            const tieneRolCliente = roles.some((r) => r.nombre === 'Cliente' && !r.deletedAt);
+            permisoDao.registrarEsClienteEnRequest(usuarioId, tieneRolCliente);
+
             clienteId = cliente?.id ?? null;
             esCliente = Boolean(clienteId || roles.some((r) => r.nombre?.toLowerCase() === 'cliente'));
 
-            const empleado = await prisma.empleado.findFirst({
-                where: { usuarioId, deletedAt: null },
-                select: { id: true, sucursalId: true },
-            });
+            if (!tieneRolCliente) {
+                puedeCambiarSucursal = await permisoDao.tienePermiso(usuarioId, 'Sucursales', 'Cambiar sucursal', 'GET');
+            }
+
             if (empleado) {
                 empleadoId = empleado.id;
                 if (!puedeCambiarSucursal && empleado.sucursalId) {

@@ -314,22 +314,41 @@ class TiDBTransaction extends TiDBQueryable {
     constructor(tx, options) {
         super(tx);
         this.options = options;
+        // TiDB Cloud Serverless rechaza peticiones HTTP concurrentes sobre la misma TiDB-Session (49900001).
+        this._queue = Promise.resolve();
+    }
+
+    enqueue(task) {
+        const run = this._queue.then(task, task);
+        this._queue = run.then(
+            () => {},
+            () => {}
+        );
+        return run;
+    }
+
+    performIO(query) {
+        return this.enqueue(() => super.performIO(query));
     }
 
     async commit() {
-        try {
-            await this.client.commit();
-        } catch (error) {
-            throw new DriverAdapterError(convertTiDBError(error));
-        }
+        return this.enqueue(async () => {
+            try {
+                await this.client.commit();
+            } catch (error) {
+                throw new DriverAdapterError(convertTiDBError(error));
+            }
+        });
     }
 
     async rollback() {
-        try {
-            await this.client.rollback();
-        } catch (error) {
-            throw new DriverAdapterError(convertTiDBError(error));
-        }
+        return this.enqueue(async () => {
+            try {
+                await this.client.rollback();
+            } catch (error) {
+                throw new DriverAdapterError(convertTiDBError(error));
+            }
+        });
     }
 
     async createSavepoint(name) {
@@ -346,9 +365,27 @@ class TiDBTransaction extends TiDBQueryable {
 }
 
 class PrismaTiDBServerlessAdapter extends TiDBQueryable {
-    constructor(connection, database) {
+    constructor(connection, database, rawConfig = null) {
         super(connection);
         this.database = database;
+        this.rawConfig = rawConfig;
+    }
+
+    async performIO(query) {
+        // Fuera de transacción, cada consulta usa una sesión HTTP independiente cuando hay config
+        // para permitir Promise.all() reales sin colisión de TiDB-Session (y sin subrequests extra).
+        if (!this.rawConfig) {
+            return super.performIO(query);
+        }
+        const args = Array.isArray(query.args) && query.args.length > 0
+            ? query.args.map((arg, idx) => mapArg(arg, query.argTypes?.[idx]))
+            : null;
+        try {
+            const statelessConn = connect(this.rawConfig);
+            return await statelessConn.execute(query.sql, args, EXECUTE_OPTIONS);
+        } catch (error) {
+            throw new DriverAdapterError(convertTiDBError(error));
+        }
     }
 
     executeScript() {
@@ -399,14 +436,16 @@ export class PrismaTiDBServerless {
     constructor(configOrConnection) {
         if (configOrConnection && typeof configOrConnection.execute === 'function') {
             this.connection = configOrConnection;
+            this.rawConfig = null;
             this.database = configOrConnection.getConfig?.()?.database;
         } else {
+            this.rawConfig = configOrConnection;
             this.connection = connect(configOrConnection);
             this.database = this.connection.getConfig?.()?.database ?? configOrConnection?.database;
         }
     }
 
     async connect() {
-        return new PrismaTiDBServerlessAdapter(this.connection, this.database);
+        return new PrismaTiDBServerlessAdapter(this.connection, this.database, this.rawConfig);
     }
 }

@@ -57,11 +57,18 @@ function resolverConfigTiDBServerless(envSource, overrideConfig) {
     );
 }
 
+let prismaWorkerSingleton = null;
+
 /**
- * Crea una instancia de PrismaClient acotada al request actual para Cloudflare Workers.
- * Usa @tidbcloud/serverless sobre HTTPS (sin TCP, STARTTLS ni pools globales).
+ * Obtiene (o crea de forma perezosa una sola vez por isolate) la instancia de PrismaClient
+ * para Cloudflare Workers sobre @tidbcloud/serverless (HTTPS stateless).
+ * Reutilizar la instancia evita recompilar el motor WASM de Prisma en cada request (error 1102).
  */
 export async function crearPrismaParaRequest(overrideConfig) {
+    if (!overrideConfig && prismaWorkerSingleton) {
+        return prismaWorkerSingleton;
+    }
+
     let envSource = null;
     if (!overrideConfig && esEntornoCloudflareWorkers()) {
         const { env } = await import('cloudflare:workers');
@@ -70,7 +77,18 @@ export async function crearPrismaParaRequest(overrideConfig) {
 
     const tidbConfig = resolverConfigTiDBServerless(envSource, overrideConfig);
     const adapter = new PrismaTiDBServerless(tidbConfig);
-    return new PrismaClient({ adapter });
+    const cliente = new PrismaClient({
+        adapter,
+        transactionOptions: {
+            maxWait: 10000,
+            timeout: 15000,
+        },
+    });
+
+    if (!overrideConfig) {
+        prismaWorkerSingleton = cliente;
+    }
+    return cliente;
 }
 
 export function obtenerPrismaActual() {
