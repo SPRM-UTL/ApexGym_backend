@@ -119,7 +119,7 @@ export class PagoService {
         this.frontendUrl = env.FRONTEND_URL || 'http://localhost:5173';
         this.mpWebhookSecret = env.MP_WEBHOOK_SECRET?.trim() || null;
         this.mpPaymentTtlMinutes = env.MP_PAYMENT_TTL_MINUTES === undefined
-            ? 30
+            ? 20
             : Number(env.MP_PAYMENT_TTL_MINUTES);
     }
 
@@ -426,9 +426,21 @@ export class PagoService {
                     ?? this.obtenerExpiracionPagoDigital(transaccion.createdAt)
             );
             if (venceEn <= this.clock()) {
-                const { ventaDao } = await import('../dao/VentaDao.js');
-                await ventaDao.expirarVentaPendientePago(transaccion.ventaId, this.clock());
-                throw crearErrorPago('El tiempo para pagar venció. Inicia una nueva venta.', 409);
+                await this.expirarVentasPendientesVencidas({
+                    ventaId: Number(ventaId),
+                    empresaId: Number(empresaId),
+                });
+                const estadoActual = await transaccionPagoDao.model.findUnique({
+                    where: { id: transaccion.id },
+                    include: { venta: { select: { estado: true } } },
+                });
+                if (
+                    estadoActual?.estado === 'APROBADO'
+                    || ['completada', 'completado'].includes(String(estadoActual?.venta?.estado ?? '').toLowerCase())
+                ) {
+                    return { estado: estadoActual.estado, urlCheckout: null, yaPagada: true };
+                }
+                throw crearErrorPago('El checkout ya vencio. Inicia una nueva venta.', 409);
             }
 
             if (transaccion.urlCheckout) {
@@ -462,6 +474,9 @@ export class PagoService {
                     failure: urlRetorno.toString(),
                     pending: urlRetorno.toString(),
                 },
+                expires: true,
+                expiration_date_from: new Date(transaccion.createdAt).toISOString(),
+                expiration_date_to: venceEn.toISOString(),
             };
 
             if (urlRetorno.protocol === 'https:') {
@@ -552,6 +567,83 @@ export class PagoService {
             return pago;
         }
 
+    async reembolsarMercadoPago(paymentId, idempotencyKey) {
+        this.validarConfiguracionSandbox();
+        if (!/^\d+$/.test(String(paymentId ?? ''))) {
+            throw crearErrorPago('El identificador del pago de Mercado Pago no es valido.');
+        }
+        if (!/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(idempotencyKey ?? '')) {
+            throw crearErrorPago('La llave de idempotencia del reembolso no es valida.');
+        }
+
+        let response;
+        try {
+            response = await this.fetch(
+                'https://api.mercadopago.com/v1/payments/' + encodeURIComponent(paymentId) + '/refunds',
+                {
+                    method: 'POST',
+                    headers: {
+                        Authorization: 'Bearer ' + this.mpAccessToken,
+                        'Content-Type': 'application/json',
+                        'X-Idempotency-Key': idempotencyKey,
+                    },
+                    body: '{}',
+                }
+            );
+        } catch {
+            throw crearErrorPago('No se pudo conectar con Mercado Pago para reembolsar el pago.', 502);
+        }
+
+        const reembolso = await response.json().catch(() => null);
+        if (!response.ok || !reembolso?.id) {
+            const detalle = reembolso?.message || reembolso?.error || 'HTTP ' + response.status;
+            throw crearErrorPago('Mercado Pago no pudo reembolsar el pago aprobado tarde: ' + detalle, 502);
+        }
+        return reembolso;
+    }
+
+    async procesarReembolsoAutomaticoMercadoPago(transaccionId, paymentData) {
+        const transaccion = await transaccionPagoDao.model.findUnique({
+            where: { id: Number(transaccionId) },
+            select: { id: true, estado: true, monto: true, montoReembolsado: true, metadatos: true },
+        });
+        const metadata = transaccion?.metadatos && typeof transaccion.metadatos === 'object'
+            ? transaccion.metadatos
+            : {};
+        const llave = metadata.reembolsoIdempotenciaKey;
+        if (!transaccion || transaccion.estado !== 'APROBADO' || !llave) {
+            throw crearErrorPago('No se pudo recuperar la llave idempotente del reembolso automatico.', 409);
+        }
+
+        const reembolso = await this.reembolsarMercadoPago(paymentData.id, llave);
+        const estadoReembolso = String(reembolso.status ?? '').toLowerCase();
+        const completado = ['approved', 'refunded', 'completed'].includes(estadoReembolso);
+        const resultadoReembolso = {
+            id: String(reembolso.id),
+            status: estadoReembolso || 'unknown',
+            paymentId: String(paymentData.id),
+            processedAt: this.clock().toISOString(),
+        };
+        await transaccionPagoDao.model.update({
+            where: { id: transaccion.id },
+            data: {
+                estado: completado ? 'REEMBOLSADO' : 'APROBADO',
+                ...(completado ? { montoReembolsado: transaccion.monto } : {}),
+                metadatos: {
+                    ...metadata,
+                    reembolsoAutomaticoPendiente: !completado,
+                    ultimoReembolsoAutomatico: resultadoReembolso,
+                },
+                datosRespuesta: JSON.stringify({
+                    paymentId: String(paymentData.id),
+                    paymentStatus: paymentData.status,
+                    refund: resultadoReembolso,
+                }),
+            },
+        });
+        return { ...resultadoReembolso, completado };
+    }
+
     async buscarPagoMercadoPagoPorReferencia(externalReference) {
         this.validarConfiguracionSandbox();
         if (!externalReference) return null;
@@ -563,20 +655,118 @@ export class PagoService {
                 { headers: { Authorization: `Bearer ${this.mpAccessToken}` } }
             );
         } catch {
-            return null;
+            throw crearErrorPago('No se pudo consultar el estado del pago en Mercado Pago.', 502);
         }
 
         const data = await response.json().catch(() => null);
-        if (!response.ok || !Array.isArray(data?.results) || data.results.length === 0) {
-            return null;
+        if (!response.ok || !Array.isArray(data?.results)) {
+            throw crearErrorPago('Mercado Pago no pudo consultar los pagos asociados a la venta.', 502);
         }
+        if (data.results.length === 0) return null;
 
         const pagos = data.results.sort((a, b) => new Date(b.date_created) - new Date(a.date_created));
         return pagos[0] ?? null;
     }
 
+    async expirarVentasPendientesVencidas(filtros = {}) {
+        const { ventaDao } = await import('../dao/VentaDao.js');
+        const ventaId = filtros.ventaId == null ? null : Number(filtros.ventaId);
+        const aperturaCajaId = filtros.aperturaCajaId == null ? null : Number(filtros.aperturaCajaId);
+        const empresaId = filtros.empresaId == null ? null : Number(filtros.empresaId);
+        const sucursalId = filtros.sucursalId == null || filtros.sucursalId === 'todas'
+            ? null
+            : Number(filtros.sucursalId);
+
+        const candidatas = await transaccionPagoDao.model.findMany({
+            where: {
+                proveedor: 'MERCADO_PAGO',
+                estado: { in: ['PENDIENTE', 'RECHAZADO'] },
+                deletedAt: null,
+                ...(empresaId == null ? {} : { empresaId }),
+                ...(sucursalId == null ? {} : { sucursalId }),
+                venta: {
+                    is: {
+                        estado: 'pendiente_pago',
+                        deletedAt: null,
+                        ...(ventaId == null ? {} : { id: ventaId }),
+                        ...(aperturaCajaId == null ? {} : { aperturaCajaId }),
+                    },
+                },
+            },
+            select: {
+                id: true,
+                ventaId: true,
+                empresaId: true,
+                uuidIdempotencia: true,
+                estado: true,
+                createdAt: true,
+                updatedAt: true,
+                metadatos: true,
+            },
+            orderBy: { id: 'asc' },
+            take: 500,
+        });
+
+        const ahora = this.clock();
+        let expiradas = 0;
+        const errores = [];
+        for (const transaccion of candidatas) {
+            const metadata = transaccion.metadatos && typeof transaccion.metadatos === 'object'
+                ? transaccion.metadatos
+                : {};
+            const venceEn = new Date(
+                metadata.expiresAt
+                    ?? this.obtenerExpiracionPagoDigital(transaccion.createdAt)
+            );
+            if (Number.isNaN(venceEn.getTime()) || venceEn > ahora) continue;
+
+            const ultimoChequeo = Date.parse(metadata.lastExpiryStatusCheckAt ?? '');
+            if (Number.isFinite(ultimoChequeo) && ahora.getTime() - ultimoChequeo < 30_000) continue;
+
+            const reclamo = await transaccionPagoDao.model.updateMany({
+                where: {
+                    id: transaccion.id,
+                    estado: { in: ['PENDIENTE', 'RECHAZADO'] },
+                    updatedAt: transaccion.updatedAt,
+                },
+                data: {
+                    metadatos: {
+                        ...metadata,
+                        lastExpiryStatusCheckAt: ahora.toISOString(),
+                    },
+                },
+            });
+            if (reclamo.count !== 1) continue;
+
+            try {
+                const pago = await this.buscarPagoMercadoPagoPorReferencia(transaccion.uuidIdempotencia);
+                if (pago?.status === 'approved') {
+                    await ventaDao.resolverPagoMercadoPago(pago, Number(transaccion.empresaId));
+                    continue;
+                }
+                if (await ventaDao.expirarVentaPendientePago(transaccion.ventaId, ahora)) {
+                    expiradas += 1;
+                }
+            } catch (error) {
+                errores.push(error);
+                console.error('No se pudo verificar la venta Mercado Pago #' + transaccion.ventaId + ' antes de expirar:', error);
+            }
+        }
+        if (errores.length > 0) {
+            throw crearErrorPago(
+                'No se pudieron verificar ' + errores.length + ' pago(s) Mercado Pago vencido(s).',
+                502
+            );
+        }
+        return expiradas;
+    }
+
     async consultarEstadoVenta(ventaId, empresaId, paymentId = null) {
         const { ventaDao } = await import('../dao/VentaDao.js');
+        await this.expirarVentasPendientesVencidas({
+            ventaId: Number(ventaId),
+            empresaId: Number(empresaId),
+        });
 
         let transaccion = await transaccionPagoDao.model.findFirst({
             where: {
@@ -619,8 +809,6 @@ export class PagoService {
                         metadatos: true,
                     },
                 });
-            } else {
-                await ventaDao.expirarVentasDigitalesPendientes(Number(ventaId));
             }
         }
 
@@ -707,6 +895,17 @@ export class PagoService {
             );
             resultado = { procesado: true, estado };
         }
+        if (transaccion.ventaId != null && resultado.estado === 'APROBADO_HUERFANO') {
+            const reembolso = await this.procesarReembolsoAutomaticoMercadoPago(
+                transaccion.id,
+                paymentData
+            );
+            resultado = {
+                procesado: true,
+                estado: reembolso.completado ? 'REEMBOLSADO' : 'REEMBOLSO_PENDIENTE',
+            };
+        }
+
         return {
             recibido: true,
             procesado: resultado.procesado,

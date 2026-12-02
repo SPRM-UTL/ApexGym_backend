@@ -89,6 +89,7 @@ export class ClienteDao extends BaseDao {
                 { nombre: { contains: consulta } },
                 { apellidoPaterno: { contains: consulta } },
                 { apellidoMaterno: { contains: consulta } },
+                { telefono: { contains: consulta } },
                 { correo: { contains: consulta } },
                 ...(palabras.length > 1 ? [{
                     AND: palabras.map((p) => ({
@@ -109,6 +110,7 @@ export class ClienteDao extends BaseDao {
             nombre: true,
             apellidoPaterno: true,
             apellidoMaterno: true,
+            telefono: true,
             correo: true,
         };
 

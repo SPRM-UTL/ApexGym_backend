@@ -131,3 +131,7 @@ repomix.config.json
 
 # Carpeta temporal
 temps/
+
+!/scripts/
+/scripts/*
+!/scripts/conciliarMovimientosMpCancelados.js

@@ -77,35 +77,59 @@ export class VentaController extends BaseController {
                 sucursalId,
             });
 
+            try {
+                await pagoService.expirarVentasPendientesVencidas({ empresaId, sucursalId });
+            } catch (error) {
+                console.error('No se pudieron revisar vencimientos de Mercado Pago al listar ventas:', error);
+            }
             const ventasPendientes = (resultado.registros ?? []).filter(
                 (v) => String(v.estado ?? '').toLowerCase() === 'pendiente_pago'
             );
             if (ventasPendientes.length > 0) {
                 const reservasPendientes = ventasPendientes.filter((v) => v.esReservaMostrador);
                 const digitalesPendientes = ventasPendientes.filter((v) => !v.esReservaMostrador);
-                await Promise.allSettled([
-                    ...reservasPendientes.map((v) => this.dao.expirarReservasMostradorVencidas(v.id).catch(() => null)),
-                    ...digitalesPendientes.map((v) => pagoService.consultarEstadoVenta(v.id, empresaId).catch(() => null)),
-                ]);
-                const recargados = await this.dao.obtenerVentas({
-                    pagina,
-                    limite: Math.min(limiteSolicitado, 100),
-                    clienteId,
-                    cliente,
-                    busqueda,
-                    fechaDesde,
-                    fechaHasta,
-                    metodoPagoId,
-                    estado,
-                    estadoEntrega,
-                    aperturaCajaId,
-                    empresaId,
-                    sucursalId,
+                const tareas = [
+                    ...reservasPendientes.map((v) => ({
+                        ventaId: v.id,
+                        operacion: 'expiración de reserva de mostrador',
+                        ejecutar: () => this.dao.expirarReservasMostradorVencidas(v.id),
+                    })),
+                    ...digitalesPendientes.map((v) => ({
+                        ventaId: v.id,
+                        operacion: 'consulta del estado del pago digital',
+                        ejecutar: () => pagoService.consultarEstadoVenta(v.id, empresaId),
+                    })),
+                ];
+                const resultados = await Promise.allSettled(
+                    tareas.map(({ ejecutar }) => ejecutar())
+                );
+                resultados.forEach((resultadoTarea, indice) => {
+                    if (resultadoTarea.status === 'rejected') {
+                        const tarea = tareas[indice];
+                        console.error(
+                            `No se pudo completar la ${tarea.operacion} para la venta ${tarea.ventaId}:`,
+                            resultadoTarea.reason
+                        );
+                    }
                 });
-                return this.respuestaExito(res, recargados, 'Ventas obtenidas correctamente');
             }
 
-            return this.respuestaExito(res, resultado, 'Ventas obtenidas correctamente');
+            const resultadoActualizado = await this.dao.obtenerVentas({
+                pagina,
+                limite: Math.min(limiteSolicitado, 100),
+                clienteId,
+                cliente,
+                busqueda,
+                fechaDesde,
+                fechaHasta,
+                metodoPagoId,
+                estado,
+                estadoEntrega,
+                aperturaCajaId,
+                empresaId,
+                sucursalId,
+            });
+            return this.respuestaExito(res, resultadoActualizado, 'Ventas obtenidas correctamente');
         } catch (error) {
             if (error.status === 400) {
                 return res.status(400).json(new ResponseModel(null, 1, error.message, 400));

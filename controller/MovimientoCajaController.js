@@ -11,6 +11,39 @@ export class MovimientoCajaController extends BaseController {
     constructor() {
         super(movimientoCajaDao);
     }
+
+    async intentarExpirarPagos(filtros = {}) {
+        try {
+            await ventaDao.expirarVentasPendientesVencidas(filtros);
+        } catch (error) {
+            console.error('Could not expire overdue Mercado Pago sales before loading cash movements:', error);
+        }
+    }
+
+    obtenerTodos = async (req, res) => {
+        try {
+            await this.intentarExpirarPagos({
+                empresaId: this.obtenerEmpresaId(req),
+                sucursalId: this.obtenerSucursalId(req),
+            });
+            const empresaId = this.obtenerEmpresaId(req);
+            const sucursalId = this.obtenerSucursalId(req);
+            const filtroContexto = {};
+            if (this.dao?.useEmpresa) filtroContexto.empresaId = empresaId;
+            if (this.dao?.useSucursal && sucursalId !== 'todas') {
+                filtroContexto.sucursalId = sucursalId;
+            }
+            const registros = await this.dao.getAll(
+                filtroContexto,
+                { id: 'desc' },
+                empresaId,
+                sucursalId
+            );
+            return this.respuestaExito(res, registros, 'Registros obtenidos exitosamente');
+        } catch (error) {
+            return this.respuestaError(res, error);
+        }
+    };
     crear = async (req, res) => {
         try {
             const { aperturaCajaId, empleadoId, tipo, monto, concepto, observaciones } = req.body;
@@ -136,6 +169,13 @@ export class MovimientoCajaController extends BaseController {
             const id = Number(req.params.id);
             if (isNaN(id)) throw new Error('ID no válido');
 
+            const movimientoExistente = await prisma.movimientoCaja.findUnique({
+                where: { id, deletedAt: null },
+            });
+            if (!movimientoExistente) throw new Error('Movimiento de caja no encontrado');
+            if (movimientoExistente.estado !== 'PENDIENTE') {
+                throw new Error('Only PENDIENTE movements can be validated');
+            }
             const empresaId = this.obtenerEmpresaId(req);
             const sucursalId = this.obtenerSucursalId(req);
 
@@ -199,6 +239,7 @@ export class MovimientoCajaController extends BaseController {
         try {
             const aperturaCajaId = Number(req.params.aperturaCajaId);
             if (isNaN(aperturaCajaId)) throw new Error('ID de apertura no válido');
+            await this.intentarExpirarPagos({ aperturaCajaId });
             const registros = await this.dao.getAllByApertura(
                 aperturaCajaId,
                 this.obtenerEmpresaId(req),
@@ -215,6 +256,8 @@ export class MovimientoCajaController extends BaseController {
             const aperturaCajaId = Number(req.params.aperturaCajaId);
             if (isNaN(aperturaCajaId)) throw new Error('ID de apertura no válido');
 
+            await this.intentarExpirarPagos({ aperturaCajaId });
+           
             const empresaId = this.obtenerEmpresaId(req);
             const sucursalId = this.obtenerSucursalId(req);
 
@@ -274,7 +317,7 @@ export class MovimientoCajaController extends BaseController {
             } else {
                 throw new Error('La apertura no tiene un estado que permita consultar su saldo.');
             }
-            const movimientosPendientes = movimientos.filter((m) => m.estado !== 'VALIDADO').length;
+            const movimientosPendientes = movimientos.filter((m) => m.estado === 'PENDIENTE').length;
             const movimientosValidados = movimientos.filter((m) => m.estado === 'VALIDADO').length;
 
             return this.respuestaExito(

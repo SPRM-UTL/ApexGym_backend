@@ -52,13 +52,19 @@ app.use('/api', api);
 let handler = app;
 
 if (typeof WebSocketPair === 'undefined') {
-    const expiracionPagosTimer = setInterval(() => {
-        ventaDao.expirarVentasDigitalesPendientes().catch((error) => {
+    let expiracionPagosEnCurso = false;
+    const expiracionPagosTimer = setInterval(async () => {
+        if (expiracionPagosEnCurso) return;
+        expiracionPagosEnCurso = true;
+        try {
+            await ventaDao.expirarVentasPendientesVencidas();
+        } catch (error) {
             console.error('No se pudieron expirar las ventas digitales pendientes:', error);
-        });
+        } finally {
+            expiracionPagosEnCurso = false;
+        }
     }, 60_000);
     expiracionPagosTimer.unref?.();
-
     app.listen(port, () => {
         console.log(`Servidor corriendo en http://localhost:${port}`);
     });

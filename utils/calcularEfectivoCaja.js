@@ -34,6 +34,7 @@ export async function obtenerTotalesMovimientos({
     const whereBase = {
         aperturaCajaId: idApertura,
         deletedAt: null,
+        estado: { not: 'ANULADO' },
         OR: [
             { ventaId: null },
             { venta: { estado: { notIn: ['cancelada', 'cancelado', 'pendiente_pago'] } } },
