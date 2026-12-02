@@ -156,16 +156,47 @@ export class NotificacionController {
                 return this.responderError(res, 400, 'Los filtros de notificaciones no son válidos');
             }
 
-            const notificaciones = await this.prisma.notificacion.findMany({
-                where: {
-                    empresaId: destinatario.empresaId,
-                    destinatarioId: destinatario.destinatarioId,
-                    destinatarioTipo: destinatario.destinatarioTipo,
-                    ...(estado ? { estado } : {}),
-                    ...(tipo ? { tipo: tipo.trim() } : {}),
-                },
-                orderBy: { createdAt: 'desc' },
-            });
+            const paginaRaw = req.query.pagina ?? req.query.page;
+            const limiteRaw = req.query.limite ?? req.query.limit;
+            const pagina = paginaRaw !== undefined ? Math.max(1, Number(paginaRaw) || 1) : 1;
+            const limite = limiteRaw !== undefined ? Math.min(100, Math.max(1, Number(limiteRaw) || 30)) : 30;
+            const skip = (pagina - 1) * limite;
+
+            const sucursalHeader = req.get?.('x-sucursal-id') ?? req.headers?.['x-sucursal-id'] ?? req.query?.sucursalId;
+            const sucursalNumerica =
+                sucursalHeader !== undefined && sucursalHeader !== null && sucursalHeader !== '' && sucursalHeader !== 'todas'
+                    ? Number(sucursalHeader)
+                    : null;
+
+            const where = {
+                empresaId: destinatario.empresaId,
+                destinatarioId: destinatario.destinatarioId,
+                destinatarioTipo: destinatario.destinatarioTipo,
+                ...(estado ? { estado } : {}),
+                ...(tipo ? { tipo: tipo.trim() } : {}),
+                ...(destinatario.destinatarioTipo !== 'CLIENTE' && Number.isInteger(sucursalNumerica) && sucursalNumerica > 0
+                    ? { OR: [{ sucursalId: sucursalNumerica }, { sucursalId: null }] }
+                    : {}),
+            };
+
+            const [notificaciones, total] = await Promise.all([
+                this.prisma.notificacion.findMany({
+                    where,
+                    orderBy: { createdAt: 'desc' },
+                    skip,
+                    take: limite,
+                }),
+                typeof this.prisma.notificacion.count === 'function'
+                    ? this.prisma.notificacion.count({ where })
+                    : Promise.resolve(0),
+            ]);
+
+            if (typeof res.setHeader === 'function') {
+                res.setHeader('X-Total-Count', String(total));
+                res.setHeader('X-Page', String(pagina));
+                res.setHeader('X-Limit', String(limite));
+            }
+
             return res.status(200).json(new ResponseModel(notificaciones, 0, 'Notificaciones obtenidas correctamente', 200));
         } catch (error) {
             console.error('[NotificacionController Error]:', error);
@@ -178,12 +209,21 @@ export class NotificacionController {
             const destinatario = await this.obtenerDestinatarioAutenticado(req);
             if (!destinatario) return this.responderError(res, 403, 'La cuenta no tiene un destinatario asociado');
 
+            const sucursalHeader = req.get?.('x-sucursal-id') ?? req.headers?.['x-sucursal-id'] ?? req.query?.sucursalId;
+            const sucursalNumerica =
+                sucursalHeader !== undefined && sucursalHeader !== null && sucursalHeader !== '' && sucursalHeader !== 'todas'
+                    ? Number(sucursalHeader)
+                    : null;
+
             const count = await this.prisma.notificacion.count({
                 where: {
                     empresaId: destinatario.empresaId,
                     destinatarioId: destinatario.destinatarioId,
                     destinatarioTipo: destinatario.destinatarioTipo,
                     estado: 'PENDIENTE',
+                    ...(destinatario.destinatarioTipo !== 'CLIENTE' && Number.isInteger(sucursalNumerica) && sucursalNumerica > 0
+                        ? { OR: [{ sucursalId: sucursalNumerica }, { sucursalId: null }] }
+                        : {}),
                 },
             });
             return res.status(200).json(new ResponseModel({ count }, 0, 'Contador obtenido correctamente', 200));

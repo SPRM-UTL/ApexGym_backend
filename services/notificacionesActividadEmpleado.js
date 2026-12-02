@@ -202,11 +202,50 @@ export async function notificarActividadEmpleado({
     const actorUsuarioId = Number(usuario?.id);
     const rutaNormalizada = normalizarRutaApi(path);
     const { titulo, accionTexto } = describirAccionAndroid(method, rutaNormalizada);
-    const nombreActor = typeof usuario?.nombre === 'string' && usuario.nombre.trim()
+
+    let nombreActor = typeof usuario?.nombre === 'string' && usuario.nombre.trim()
         ? usuario.nombre.trim()
-        : `Usuario #${actorUsuarioId}`;
-    const sufijoSucursal = sucId ? ` (Sucursal #${sucId})` : '';
-    const mensaje = `${nombreActor} ${accionTexto} desde la app Android (${method} ${rutaNormalizada})${sufijoSucursal}.`;
+        : '';
+
+    const empleadoActorId = Number(usuario?.empleadoId);
+    let empleadoActor = null;
+    if (Number.isSafeInteger(empleadoActorId) && empleadoActorId > 0) {
+        empleadoActor = await prismaClient.empleado?.findFirst?.({
+            where: { id: empleadoActorId, empresaId: empId, deletedAt: null },
+            select: { nombre: true, apellidoPaterno: true, apellidoMaterno: true },
+        }) ?? null;
+    } else if (Number.isSafeInteger(actorUsuarioId) && actorUsuarioId > 0) {
+        empleadoActor = await prismaClient.empleado?.findFirst?.({
+            where: { usuarioId: actorUsuarioId, empresaId: empId, deletedAt: null },
+            select: { nombre: true, apellidoPaterno: true, apellidoMaterno: true },
+        }) ?? null;
+    }
+
+    if (empleadoActor?.nombre) {
+        nombreActor = [
+            empleadoActor.nombre,
+            empleadoActor.apellidoPaterno,
+            empleadoActor.apellidoMaterno,
+        ]
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+    }
+    if (!nombreActor) {
+        nombreActor = `Usuario #${actorUsuarioId}`;
+    }
+
+    let nombreSucursal = null;
+    if (sucId && Number.isSafeInteger(sucId) && sucId > 0) {
+        const sucursal = await prismaClient.sucursal?.findFirst?.({
+            where: { id: sucId, empresaId: empId, deletedAt: null },
+            select: { nombre: true },
+        }) ?? null;
+        nombreSucursal = sucursal?.nombre?.trim() || `Sucursal #${sucId}`;
+    }
+
+    const sufijoSucursal = nombreSucursal ? ` en ${nombreSucursal}` : '';
+    const mensaje = `${nombreActor} ${accionTexto}${sufijoSucursal}.`;
 
     const destinatarios = await obtenerSupervisoresDestinatarios({
         empresaId: empId,

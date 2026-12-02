@@ -18,8 +18,20 @@ const INCLUDE_DEFAULT = {
         select: {
             id: true,
             folioVentaId: true,
+            estado: true,
             metodoPago: {
                 select: { id: true, nombre: true, codigo: true },
+            },
+        },
+    },
+    visita: {
+        select: {
+            id: true,
+            nombreVisitante: true,
+            metodoPago: true,
+            costo: true,
+            tipoVisita: {
+                select: { id: true, nombre: true },
             },
         },
     },
@@ -42,7 +54,7 @@ export class MovimientoCajaDao extends BaseDao {
     constructor() {
         super('movimientoCaja', {
             omit: {
-                createdAt: true,
+                createdAt: false,
                 updatedAt: true,
                 deletedAt: true,
             },
@@ -51,7 +63,14 @@ export class MovimientoCajaDao extends BaseDao {
 
     async getAll(additionalWhere = {}, additionalOrderBy = [{ id: 'desc' }, { createdAt: 'desc' }], empresaId, sucursalId) {
         return this.prisma.movimientoCaja.findMany({
-            where: this.aplicarFiltrosContexto({ deletedAt: null, ...additionalWhere }, empresaId, sucursalId),
+            where: this.aplicarFiltrosContexto({
+                deletedAt: null,
+                OR: [
+                    { ventaId: null },
+                    { venta: { estado: { notIn: ['cancelada', 'cancelado'] } } },
+                ],
+                ...additionalWhere,
+            }, empresaId, sucursalId),
             omit: this.omit,
             include: INCLUDE_DEFAULT,
             orderBy: additionalOrderBy,
@@ -66,9 +85,16 @@ export class MovimientoCajaDao extends BaseDao {
         });
     }
 
-    async getAllByApertura(aperturaCajaId) {
+    async getAllByApertura(aperturaCajaId, empresaId = undefined, sucursalId = undefined) {
         return this.prisma.movimientoCaja.findMany({
-            where: { aperturaCajaId, deletedAt: null },
+            where: this.aplicarFiltrosContexto({
+                aperturaCajaId,
+                deletedAt: null,
+                OR: [
+                    { ventaId: null },
+                    { venta: { estado: { notIn: ['cancelada', 'cancelado'] } } },
+                ],
+            }, empresaId, sucursalId),
             omit: this.omit,
             include: INCLUDE_DEFAULT,
             orderBy: { createdAt: 'asc' },
