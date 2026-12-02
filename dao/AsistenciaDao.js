@@ -75,7 +75,13 @@ export class AsistenciaDao extends BaseDao {
      * @param {Date|string} [fecha]
      */
     async obtenerAsistenciasDelDia(fecha, { sucursalId: _sucursalId = null } = {}) {
-        const dia = fecha ? new Date(fecha) : new Date();
+        let dia;
+        if (typeof fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fecha.trim())) {
+            const [anio, mes, numDia] = fecha.trim().split('-').map(Number);
+            dia = new Date(anio, mes - 1, numDia);
+        } else {
+            dia = fecha ? new Date(fecha) : new Date();
+        }
         const inicio = new Date(dia);
         inicio.setHours(0, 0, 0, 0);
         const fin = new Date(dia);
