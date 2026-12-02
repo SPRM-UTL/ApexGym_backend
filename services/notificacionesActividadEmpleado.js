@@ -132,6 +132,60 @@ export async function obtenerSupervisoresDestinatarios({
     actorUsuarioId = null,
     prismaClient = prisma,
 }) {
+    const empId = Number(empresaId) || 1;
+    const actorId = Number.isSafeInteger(Number(actorUsuarioId)) && Number(actorUsuarioId) > 0
+        ? Number(actorUsuarioId)
+        : 0;
+
+    // Ruta optimizada en 1 sola consulta SQL (ahorra 6 subrequests en Cloudflare Workers)
+    if (typeof prismaClient?.$queryRaw === 'function') {
+        const filas = await prismaClient.$queryRaw`
+            SELECT DISTINCT
+                u.id AS usuarioId,
+                (
+                    SELECT e.id
+                    FROM empleados e
+                    WHERE e.usuario_id = u.id
+                      AND e.empresa_id = ${empId}
+                      AND e.deleted_at IS NULL
+                    ORDER BY e.id ASC
+                    LIMIT 1
+                ) AS empleadoId
+            FROM usuarios u
+            INNER JOIN usuarios_roles ur
+                ON ur.usuario_id = u.id AND ur.deleted_at IS NULL
+            INNER JOIN roles r
+                ON r.id = ur.rol_id AND r.deleted_at IS NULL
+            WHERE u.empresa_id = ${empId}
+              AND u.deleted_at IS NULL
+              AND (${actorId} = 0 OR u.id <> ${actorId})
+              AND LOWER(TRIM(r.nombre)) <> 'cliente'
+              AND (
+                  LOWER(r.nombre) LIKE '%admin%'
+                  OR LOWER(r.nombre) LIKE '%supervisor%'
+                  OR LOWER(r.nombre) LIKE '%gerente%'
+                  OR LOWER(r.nombre) LIKE '%encargado%'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM roles_permisos rp
+                      INNER JOIN permisos p ON p.id = rp.permiso_id AND p.deleted_at IS NULL
+                      INNER JOIN modulos m ON m.id = p.modulo_id
+                      WHERE rp.rol_id = r.id
+                        AND rp.deleted_at IS NULL
+                        AND m.nombre IN ('Dashboard y Reportes', 'Administración de roles')
+                  )
+              )
+        `;
+
+        return filas.map((fila) => {
+            const uid = Number(fila.usuarioId);
+            const eid = fila.empleadoId != null ? Number(fila.empleadoId) : null;
+            return eid
+                ? { destinatarioId: eid, destinatarioTipo: 'EMPLEADO', usuarioId: uid }
+                : { destinatarioId: uid, destinatarioTipo: 'USUARIO', usuarioId: uid };
+        });
+    }
+
     const usuarios = await prismaClient.usuario.findMany({
         where: {
             empresaId: Number(empresaId) || 1,

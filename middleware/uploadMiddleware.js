@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { v2 as cloudinary } from 'cloudinary';
 import { CloudinaryStorage } from 'multer-storage-cloudinary';
 
-const ES_CLOUDFLARE = process.env.CLOUDFLARE === 'true' || process.env.NODE_ENV === 'production';
+const ES_CLOUDFLARE =
+    typeof WebSocketPair !== 'undefined' ||
+    process.env.CLOUDFLARE === 'true' ||
+    process.env.NODE_ENV === 'production';
 
 // import.meta.url puede no existir en Cloudflare Workers; se usa cwd como respaldo.
 const __dirname_backend = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
@@ -53,18 +56,39 @@ const fileFilter = (_req, file, cb) => {
     }
 };
 
+async function asegurarConfigCloudinary() {
+    let envSource = null;
+    if (typeof WebSocketPair !== 'undefined') {
+        try {
+            const { env } = await import('cloudflare:workers');
+            envSource = env;
+        } catch {
+            envSource = null;
+        }
+    }
+    cloudinary.config({
+        cloud_name: envSource?.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_CLOUD_NAME,
+        api_key: envSource?.CLOUDINARY_API_KEY || process.env.CLOUDINARY_API_KEY,
+        api_secret: envSource?.CLOUDINARY_API_SECRET || process.env.CLOUDINARY_API_SECRET,
+        secure: true,
+    });
+}
+
 function crearStorageImagen(modulo, transformation) {
     const carpetaCloudinary = `apexgym/${modulo}`;
     if (ES_CLOUDFLARE) {
         return new CloudinaryStorage({
             cloudinary,
-            params: async () => ({
-                folder: carpetaCloudinary,
-                public_id: crypto.randomUUID(),
-                resource_type: 'image',
-                allowed_formats: ['jpg', 'jpeg', 'png', 'gif', 'webp'],
-                ...(transformation ? { transformation } : {}),
-            }),
+            params: async () => {
+                await asegurarConfigCloudinary();
+                return {
+                    folder: carpetaCloudinary,
+                    public_id: crypto.randomUUID(),
+                    resource_type: 'image',
+                    allowed_formats: ['jpg', 'jpeg', 'png', 'gif', 'webp'],
+                    ...(transformation ? { transformation } : {}),
+                };
+            },
         });
     }
 
@@ -121,6 +145,7 @@ export async function eliminarImagen(modulo, referencia = {}) {
     }
 
     if (ES_CLOUDFLARE) {
+        await asegurarConfigCloudinary();
         const id = publicId || extraerPublicIdDeCloudinary(url, modulo);
         if (!id) return;
         if (!esPublicIdDelModulo(id, modulo)) {

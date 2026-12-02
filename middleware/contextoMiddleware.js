@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { crearPrismaParaRequest, esEntornoCloudflareWorkers } from '../dao/BaseDao.js';
 
 export const contextStorage = new AsyncLocalStorage();
+export const workerExecutionStorage = new AsyncLocalStorage();
 
 /**
  * Middleware para capturar y propagar de forma transparente el contexto de
@@ -41,18 +42,6 @@ export function contextoMiddleware(req, res, next) {
 
     crearPrismaParaRequest()
         .then((requestPrisma) => {
-            let desconectado = false;
-            const liberarPrisma = () => {
-                if (desconectado) return;
-                desconectado = true;
-                requestPrisma.$disconnect().catch((error) => {
-                    console.error('Error al desconectar Prisma del request:', error);
-                });
-            };
-
-            res.once('finish', liberarPrisma);
-            res.once('close', liberarPrisma);
-
             contextStorage.run({ ...contextoBase, prisma: requestPrisma }, () => {
                 next();
             });
