@@ -682,14 +682,14 @@ export class PagoService {
                 proveedor: 'MERCADO_PAGO',
                 estado: { in: ['PENDIENTE', 'RECHAZADO'] },
                 deletedAt: null,
+                ...(empresaId == null ? {} : { empresaId }),
+                ...(sucursalId == null ? {} : { sucursalId }),
                 venta: {
                     is: {
                         estado: 'pendiente_pago',
                         deletedAt: null,
                         ...(ventaId == null ? {} : { id: ventaId }),
                         ...(aperturaCajaId == null ? {} : { aperturaCajaId }),
-                        ...(empresaId == null ? {} : { empresaId }),
-                        ...(sucursalId == null ? {} : { sucursalId }),
                     },
                 },
             },

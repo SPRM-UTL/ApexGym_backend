@@ -50,17 +50,26 @@ export class MovimientoCajaController extends BaseController {
 
             this.validarCampos({ aperturaCajaId, empleadoId, tipo, monto, concepto, observaciones });
 
+            const empresaId = this.obtenerEmpresaId(req);
+            const sucursalId = this.obtenerSucursalId(req);
+
             const idApertura = Number(aperturaCajaId);
             const tipoNormalizado = tipo.trim().toUpperCase();
             const registro = await prisma.$transaction(async (tx) => {
                 const aperturas = await tx.$queryRaw`
-                    SELECT id, estado, monto_inicial AS montoInicial
+                    SELECT id, estado, monto_inicial AS montoInicial, empresa_id AS empresaId, sucursal_id AS sucursalId
                     FROM aperturas_caja
                     WHERE id = ${idApertura} AND deleted_at IS NULL
                     FOR UPDATE
                 `;
                 const apertura = aperturas[0];
                 if (!apertura) throw new Error('La apertura de caja especificada no existe');
+                if (empresaId && Number(apertura.empresaId) !== Number(empresaId)) {
+                    throw new Error('La apertura de caja pertenece a otra empresa');
+                }
+                if (sucursalId && sucursalId !== 'todas' && Number(apertura.sucursalId) !== Number(sucursalId)) {
+                    throw new Error('La apertura de caja pertenece a otra sucursal');
+                }
                 if (apertura.estado !== 'ABIERTA')
                     throw new Error('No se pueden registrar movimientos en una apertura cerrada');
 
@@ -84,6 +93,8 @@ export class MovimientoCajaController extends BaseController {
 
                 return tx.movimientoCaja.create({
                     data: {
+                        empresaId: Number(apertura.empresaId),
+                        sucursalId: Number(apertura.sucursalId),
                         aperturaCajaId: idApertura,
                         empleadoId: Number(empleadoId),
                         tipo: tipoNormalizado,
@@ -165,25 +176,58 @@ export class MovimientoCajaController extends BaseController {
             if (movimientoExistente.estado !== 'PENDIENTE') {
                 throw new Error('Only PENDIENTE movements can be validated');
             }
+            const empresaId = this.obtenerEmpresaId(req);
+            const sucursalId = this.obtenerSucursalId(req);
 
-            const registro = await prisma.movimientoCaja.update({
-                where: { id },
-                data: { estado: 'VALIDADO' },
+            const registro = await prisma.$transaction(async (tx) => {
+                const movimientoExistente = await tx.movimientoCaja.findFirst({
+                    where: this.dao.aplicarFiltrosContexto({ id, deletedAt: null }, empresaId, sucursalId),
+                    include: {
+                        venta: { select: { id: true, estado: true } },
+                    },
+                });
+                if (!movimientoExistente) throw new Error('Movimiento de caja no encontrado');
+
+                const estadoVenta = String(movimientoExistente.venta?.estado ?? '').trim().toLowerCase();
+                if (['cancelada', 'cancelado'].includes(estadoVenta)) {
+                    const err = new Error('No se puede validar un movimiento asociado a una venta cancelada');
+                    err.status = 409;
+                    throw err;
+                }
+
+                const actualizado = await tx.movimientoCaja.update({
+                    where: { id },
+                    data: { estado: 'VALIDADO' },
+                });
+
+                if (movimientoExistente.transaccionPagoId) {
+                    await tx.transaccionPago.updateMany({
+                        where: { id: movimientoExistente.transaccionPagoId, estado: 'PENDIENTE' },
+                        data: { estado: 'APROBADO' },
+                    });
+                }
+
+                if (movimientoExistente.ventaId) {
+                    const resVenta = await tx.venta.updateMany({
+                        where: { id: movimientoExistente.ventaId, estado: 'pendiente_pago' },
+                        data: { estado: 'completada' },
+                    });
+                    if (resVenta.count > 0) {
+                        const venta = await tx.venta.findUnique({
+                            where: { id: movimientoExistente.ventaId },
+                            select: { id: true, clienteId: true },
+                        });
+                        if (venta?.clienteId) {
+                            await ventaDao.activarMembresiasDeVenta(tx, venta.id, venta.clienteId, {
+                                empresaId: Number(movimientoExistente.empresaId),
+                                sucursalId: Number(movimientoExistente.sucursalId),
+                            });
+                        }
+                    }
+                }
+
+                return actualizado;
             });
-
-            if (movimientoExistente.transaccionPagoId) {
-                await prisma.transaccionPago.updateMany({
-                    where: { id: movimientoExistente.transaccionPagoId, estado: 'PENDIENTE' },
-                    data: { estado: 'APROBADO' },
-                });
-            }
-
-            if (movimientoExistente.ventaId) {
-                await prisma.venta.updateMany({
-                    where: { id: movimientoExistente.ventaId, estado: 'pendiente_pago' },
-                    data: { estado: 'completada' },
-                });
-            }
 
             return this.respuestaExito(res, registro, 'Movimiento de caja validado correctamente');
         } catch (error) {
@@ -196,7 +240,11 @@ export class MovimientoCajaController extends BaseController {
             const aperturaCajaId = Number(req.params.aperturaCajaId);
             if (isNaN(aperturaCajaId)) throw new Error('ID de apertura no válido');
             await this.intentarExpirarPagos({ aperturaCajaId });
-            const registros = await this.dao.getAllByApertura(aperturaCajaId);
+            const registros = await this.dao.getAllByApertura(
+                aperturaCajaId,
+                this.obtenerEmpresaId(req),
+                this.obtenerSucursalId(req)
+            );
             return this.respuestaExito(res, registros, 'Movimientos obtenidos exitosamente');
         } catch (error) {
             return this.respuestaError(res, error);
@@ -209,9 +257,16 @@ export class MovimientoCajaController extends BaseController {
             if (isNaN(aperturaCajaId)) throw new Error('ID de apertura no válido');
 
             await this.intentarExpirarPagos({ aperturaCajaId });
+           
+            const empresaId = this.obtenerEmpresaId(req);
+            const sucursalId = this.obtenerSucursalId(req);
 
-            const apertura = await prisma.aperturaCaja.findUnique({
-                where: { id: aperturaCajaId, deletedAt: null },
+            const apertura = await prisma.aperturaCaja.findFirst({
+                where: this.dao.aplicarFiltrosContexto(
+                    { id: aperturaCajaId, deletedAt: null },
+                    empresaId,
+                    sucursalId
+                ),
                 include: { caja: true, empleado: true },
             });
             if (!apertura) throw new Error('Apertura no encontrada');
@@ -225,7 +280,7 @@ export class MovimientoCajaController extends BaseController {
             ] = await Promise.all([
                 obtenerTotalesMovimientos({ aperturaCajaId }),
                 obtenerTotalesMovimientos({ aperturaCajaId, soloEfectivo: true }),
-                this.dao.getAllByApertura(aperturaCajaId),
+                this.dao.getAllByApertura(aperturaCajaId, apertura.empresaId, apertura.sucursalId),
                 ventaDao.obtenerResumenVentasPorApertura(aperturaCajaId),
                 apertura.estado === 'CERRADA'
                     ? prisma.corteCaja.findFirst({
@@ -279,9 +334,21 @@ export class MovimientoCajaController extends BaseController {
                     movimientos,
                     movimientosPendientes,
                     movimientosValidados,
-                    
+
                     totalVentas: resumenVentas.totalVentas,
                     totalVentasEfectivo: resumenVentas.totalVentasEfectivo,
+                    totalVentasTarjeta: resumenVentas.totalVentasTarjeta ?? 0,
+                    totalVentasTransferencia: resumenVentas.totalVentasTransferencia ?? 0,
+                    totalVentasMercadoPago: resumenVentas.totalVentasMercadoPago ?? 0,
+                    totalVentasDigital: resumenVentas.totalVentasDigital ?? 0,
+                    totalCobrosDigitales: resumenVentas.totalCobrosDigitales ?? resumenVentas.totalVentasDigital ?? 0,
+                    totalIngresosDia: resumenVentas.totalIngresosDia ?? 0,
+                    totalVisitas: resumenVentas.totalVisitas ?? 0,
+                    visitasEfectivo: resumenVentas.visitasEfectivo ?? 0,
+                    visitasTarjeta: resumenVentas.visitasTarjeta ?? 0,
+                    visitasTransferencia: resumenVentas.visitasTransferencia ?? 0,
+                    cantidadVisitas: resumenVentas.cantidadVisitas ?? 0,
+                    visitasPorMetodo: resumenVentas.visitasPorMetodo ?? [],
                     totalVentasCanceladas: resumenVentas.totalVentasCanceladas,
                     totalVentasEfectivoCanceladas: resumenVentas.totalVentasEfectivoCanceladas,
                     cantidadVentas: resumenVentas.cantidadVentas,
@@ -295,6 +362,18 @@ export class MovimientoCajaController extends BaseController {
                         totalVentasCanceladas: resumenVentas.totalVentasCanceladas,
                         cantidadVentasCanceladas: resumenVentas.cantidadVentasCanceladas,
                         totalVentasEfectivo: resumenVentas.totalVentasEfectivo,
+                        totalVentasTarjeta: resumenVentas.totalVentasTarjeta ?? 0,
+                        totalVentasTransferencia: resumenVentas.totalVentasTransferencia ?? 0,
+                        totalVentasMercadoPago: resumenVentas.totalVentasMercadoPago ?? 0,
+                        totalVentasDigital: resumenVentas.totalVentasDigital ?? 0,
+                        totalCobrosDigitales: resumenVentas.totalCobrosDigitales ?? resumenVentas.totalVentasDigital ?? 0,
+                        totalIngresosDia: resumenVentas.totalIngresosDia ?? 0,
+                        totalVisitas: resumenVentas.totalVisitas ?? 0,
+                        visitasEfectivo: resumenVentas.visitasEfectivo ?? 0,
+                        visitasTarjeta: resumenVentas.visitasTarjeta ?? 0,
+                        visitasTransferencia: resumenVentas.visitasTransferencia ?? 0,
+                        cantidadVisitas: resumenVentas.cantidadVisitas ?? 0,
+                        visitasPorMetodo: resumenVentas.visitasPorMetodo ?? [],
                     },
                 },
                 'Resumen de apertura obtenido correctamente'

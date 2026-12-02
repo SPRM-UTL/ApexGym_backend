@@ -6,6 +6,7 @@ import { ESTADOS_ACTIVOS_CATALOGO, TASA_IVA } from "../utils/constantes.js";
 import { pagoService, PROVEEDOR_POR_CODIGO_METODO } from "../services/PagoService.js";
 import { completarReembolso, validarReembolso } from "./DevolucionDao.js";
 import { clienteMembresiaDao } from "./ClienteMembresiaDao.js";
+import { firmarPayloadQrTicket, verificarPayloadQrTicket } from "../utils/ticketQr.js";
 
 const ESTADO_CAJA = { ABIERTA: "ABIERTA" };
 const ESTADO_VENTA = { COMPLETADA : "completada" , CANCELADA : "cancelada"}
@@ -47,6 +48,24 @@ function crearErrorArticuloNoDisponible(mensaje) {
     const error = new Error(mensaje);
     error.status = 400;
     return error;
+}
+
+export function calcularExpiracionReservaMismoDia(fechaBase = new Date(), horarioCierre = null) {
+    const ahora = fechaBase instanceof Date ? fechaBase : new Date(fechaBase);
+    const hoyMx = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Mexico_City',
+    }).format(ahora);
+
+    if (typeof horarioCierre === 'string') {
+        const match = horarioCierre.trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+        if (match) {
+            const hh = match[1].padStart(2, '0');
+            const mm = match[2];
+            return new Date(`${hoyMx}T${hh}:${mm}:00.000-06:00`);
+        }
+    }
+
+    return new Date(`${hoyMx}T23:59:59.999-06:00`);
 }
 
 export function prepararCancelacionConDevoluciones(detallesVenta, devoluciones) {
@@ -96,6 +115,31 @@ export class VentaDao extends BaseDao {
         );
     }
 
+    adjuntarQrEntrega(venta) {
+        if (!venta) return null;
+        const estadoEntrega = venta.estadoEntrega ?? 'NO_APLICA';
+        const folioId = venta.folioVenta?.id ?? venta.folioVentaId ?? venta.id;
+        const estadoLower = String(venta.estado ?? '').trim().toLowerCase();
+        const esCompletada = estadoLower === 'completada' || estadoLower === 'completado';
+        const esPendientePago = estadoLower === 'pendiente_pago';
+        const txReserva = (venta.transaccionesPago ?? []).find(
+            (t) => t?.metadatos && typeof t.metadatos === 'object' && t.metadatos.reservaMostrador === true
+        ) ?? null;
+        const esReservaMostrador = Boolean(txReserva);
+        const requiereCobro = esPendientePago && esReservaMostrador;
+        const codigoQrEntrega =
+            estadoEntrega !== 'NO_APLICA' && (esCompletada || requiereCobro)
+                ? firmarPayloadQrTicket(venta.id, folioId)
+                : null;
+        return {
+            ...venta,
+            codigoQrEntrega,
+            esReservaMostrador,
+            requiereCobro,
+            reservaExpiraEn: txReserva?.metadatos?.expiresAt ?? null,
+        };
+    }
+
     async activarMembresiasDeVenta(tx, ventaId, clienteId, { empresaId, sucursalId } = {}) {
         const detalles = await tx.detalleVenta.findMany({
             where: {
@@ -126,11 +170,9 @@ aplicarContextoVenta(where, empresaId, sucursalId) {
     if (this.useEmpresa) {
         contextoApertura.empresaId = this.resolverEmpresaId(empresaId);
     }
-    if (this.useSucursal) {
-        const sucursalResuelta = this.resolverSucursalId(sucursalId);
-        if (sucursalResuelta !== null) {
-            contextoApertura.sucursalId = sucursalResuelta;
-        }
+    const sucursalResuelta = this.resolverSucursalId(sucursalId);
+    if (sucursalResuelta !== null) {
+        contextoApertura.sucursalId = sucursalResuelta;
     }
 
     return Object.keys(contextoApertura).length === 0
@@ -151,6 +193,7 @@ async obtenerVentas({
     fechaHasta,
     metodoPagoId,
     estado,
+    estadoEntrega,
     aperturaCajaId,
     empresaId,
     sucursalId,
@@ -167,6 +210,7 @@ async obtenerVentas({
     if (clienteId !== undefined) condiciones.push({ clienteId });
     if (metodoPagoId !== undefined) condiciones.push({ metodoPagoId });
     if (aperturaCajaId !== undefined) condiciones.push({ aperturaCajaId });
+    if (estadoEntrega) condiciones.push({ estadoEntrega });
     if (cliente) {
         condiciones.push({
             cliente: {
@@ -248,6 +292,8 @@ async obtenerVentas({
             select: {
                 id: true,
                 estado: true,
+                sucursalId: true,
+                sucursal: { select: { id: true, nombre: true } },
                 empleado: { select: { id: true, nombre: true } },
                 caja: { select: { id: true, nombre: true } },
             },
@@ -288,6 +334,7 @@ async obtenerVentas({
                 montoReembolsado: true,
                 folioVoucher: true,
                 referenciaExterna: true,
+                metadatos: true,
                 createdAt: true,
             },
             orderBy: { id: 'desc' },
@@ -306,7 +353,12 @@ async obtenerVentas({
         this.prisma.venta.count({ where }),
     ]);
 
-    return { registros, total, pagina, limite };
+    return {
+        registros: registros.map((venta) => this.adjuntarQrEntrega(venta)),
+        total,
+        pagina,
+        limite,
+    };
 }
 
 async getById(id, clientOrEmpresaId = 1) {
@@ -338,6 +390,13 @@ async getById(id, clientOrEmpresaId = 1) {
                 },
             },
             empleado: {
+                select: {
+                    id: true,
+                    nombre: true,
+                    apellidoPaterno: true,
+                },
+            },
+            entregadoPor: {
                 select: {
                     id: true,
                     nombre: true,
@@ -507,7 +566,7 @@ async getById(id, clientOrEmpresaId = 1) {
             : 'DEVUELTA_PARCIALMENTE';
     const estadoDevolucionEtiqueta = ETIQUETAS_ESTADO_DEVOLUCION[estadoDevolucion];
 
-    return {
+    return this.adjuntarQrEntrega({
         ...venta,
         devoluciones: venta.devoluciones.map((devolucion) => ({
             ...devolucion,
@@ -538,12 +597,12 @@ async getById(id, clientOrEmpresaId = 1) {
             estadoDevolucionEtiqueta,
             puedeRegistrarDevolucion,
         },
-    };
+    });
 }
 
-async expirarVentaPendientePago(ventaId, fechaActual = new Date()) {
+async expirarVentaPendientePago(ventaId, fechaActual = new Date(), opciones = {}) {
     return this.prisma.$transaction((tx) =>
-        this.expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual)
+        this.expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual, opciones)
     );
 }
 
@@ -551,11 +610,122 @@ async expirarVentasPendientesVencidas(filtros = {}) {
     return pagoService.expirarVentasPendientesVencidas(filtros);
 }
 
-async expirarVentasDigitalesPendientes(ventaId = null) {
-    return this.expirarVentasPendientesVencidas({ ventaId });
+async expirarReservasMostradorVencidas(ventaId = null, fechaActual = new Date()) {
+    const candidatas = await this.prisma.transaccionPago.findMany({
+        where: {
+            estado: 'PENDIENTE',
+            deletedAt: null,
+            venta: {
+                is: {
+                    ...(ventaId == null ? {} : { id: Number(ventaId) }),
+                    estado: 'pendiente_pago',
+                    deletedAt: null,
+                },
+            },
+        },
+        select: {
+            ventaId: true,
+            createdAt: true,
+            metadatos: true,
+        },
+        orderBy: { id: 'asc' },
+        take: 500,
+    });
+
+    let expiradas = 0;
+    for (const transaccion of candidatas) {
+        if (transaccion.metadatos?.reservaMostrador !== true) continue;
+        const venceEn = new Date(
+            transaccion.metadatos?.expiresAt
+                ?? calcularExpiracionReservaMismoDia(transaccion.createdAt)
+        );
+        if (venceEn > fechaActual) continue;
+        if (await this.expirarVentaPendientePago(transaccion.ventaId, fechaActual)) expiradas += 1;
+    }
+    return expiradas;
 }
 
-async expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual = new Date()) {
+async expirarVentasDigitalesPendientes(ventaId = null) {
+    const candidatas = await this.prisma.transaccionPago.findMany({
+        where: {
+            proveedor: 'MERCADO_PAGO',
+            estado: { in: ['PENDIENTE', 'RECHAZADO'] },
+            deletedAt: null,
+            venta: {
+                is: {
+                    ...(ventaId == null ? {} : { id: Number(ventaId) }),
+                    estado: 'pendiente_pago',
+                    deletedAt: null,
+                },
+            },
+        },
+        select: {
+            ventaId: true,
+            createdAt: true,
+            metadatos: true,
+        },
+        orderBy: { id: 'asc' },
+        take: 500,
+    });
+    const ahora = new Date();
+    let expiradas = 0;
+
+    for (const transaccion of candidatas) {
+        const venceEn = new Date(
+            transaccion.metadatos?.expiresAt
+                ?? pagoService.obtenerExpiracionPagoDigital(transaccion.createdAt)
+        );
+        if (venceEn > ahora) continue;
+        if (await this.expirarVentaPendientePago(transaccion.ventaId, ahora)) expiradas += 1;
+    }
+
+    expiradas += await this.expirarReservasMostradorVencidas(ventaId, ahora);
+    return expiradas;
+}
+
+async expirarPagosPendientesEnApertura(tx, aperturaCajaId, fechaActual = new Date(), { cerrarTurno = false } = {}) {
+    const candidatas = await tx.transaccionPago.findMany({
+        where: {
+            estado: { in: ['PENDIENTE', 'RECHAZADO'] },
+            deletedAt: null,
+            venta: {
+                is: {
+                    aperturaCajaId: Number(aperturaCajaId),
+                    estado: 'pendiente_pago',
+                    deletedAt: null,
+                },
+            },
+        },
+        select: {
+            ventaId: true,
+            proveedor: true,
+            createdAt: true,
+            metadatos: true,
+        },
+    });
+    let expiradas = 0;
+    for (const transaccion of candidatas) {
+        const esReserva = transaccion.metadatos?.reservaMostrador === true;
+        if (!esReserva && transaccion.proveedor !== 'MERCADO_PAGO') continue;
+
+        const venceEn = new Date(
+            transaccion.metadatos?.expiresAt
+                ?? (esReserva
+                    ? calcularExpiracionReservaMismoDia(transaccion.createdAt)
+                    : pagoService.obtenerExpiracionPagoDigital(transaccion.createdAt))
+        );
+        const debeExpirar = (esReserva && cerrarTurno) || venceEn <= fechaActual;
+        if (debeExpirar
+            && await this.expirarVentaPendientePagoEnTx(tx, transaccion.ventaId, fechaActual, {
+                forzarExpiracionReserva: esReserva && cerrarTurno,
+            })) {
+            expiradas += 1;
+        }
+    }
+    return expiradas;
+}
+
+async expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual = new Date(), { forzarExpiracionReserva = false } = {}) {
     const referencia = await tx.venta.findFirst({
         where: { id: Number(ventaId), deletedAt: null },
         select: { id: true, aperturaCajaId: true },
@@ -581,7 +751,7 @@ async expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual = new Date()) {
         include: {
             detalleVenta: true,
             transaccionesPago: {
-                where: { proveedor: 'MERCADO_PAGO', deletedAt: null },
+                where: { deletedAt: null },
                 orderBy: { id: 'desc' },
                 take: 1,
             },
@@ -594,12 +764,37 @@ async expirarVentaPendientePagoEnTx(tx, ventaId, fechaActual = new Date()) {
         || transaccion.estado === 'APROBADO'
     ) return false;
 
+    const esReservaMostrador = transaccion.metadatos?.reservaMostrador === true;
+    if (!esReservaMostrador && transaccion.proveedor !== 'MERCADO_PAGO') return false;
+
     const venceEn = new Date(
         transaccion.metadatos?.expiresAt
-            ?? pagoService.obtenerExpiracionPagoDigital(transaccion.createdAt)
+            ?? (esReservaMostrador
+                ? calcularExpiracionReservaMismoDia(transaccion.createdAt)
+                : pagoService.obtenerExpiracionPagoDigital(transaccion.createdAt))
     );
-    if (venceEn > fechaActual) return false;
+    if (!(esReservaMostrador && forzarExpiracionReserva) && venceEn > fechaActual) return false;
 
+
+    await this.ajustarStock(tx, venta.detalleVenta, []);
+    if (tx.movimientoCaja?.updateMany) {
+        await tx.movimientoCaja.updateMany({
+            where: { ventaId: venta.id, origen: 'COBRO_VENTA', deletedAt: null },
+            data: { estado: 'CANCELADO', deletedAt: new Date() },
+        });
+    }
+    const motivo = esReservaMostrador
+        ? (forzarExpiracionReserva
+            ? 'Reserva vencida por cierre de caja de la sucursal'
+            : 'Reserva vencida: el cliente no realizó el pago el mismo día')
+        : 'Pago no completado: venció el enlace de Mercado Pago';
+    await tx.venta.update({
+        where: { id: venta.id },
+        data: {
+            estado: 'cancelada',
+            motivoCancelacion: motivo,
+        },
+    });
     const transaccionExpirada = await tx.transaccionPago.updateMany({
         where: { id: transaccion.id, deletedAt: null, estado: { not: 'APROBADO' } },
         data: {
@@ -768,12 +963,16 @@ async resolverPagoMercadoPago(paymentData, empresaId = null) {
                     datosRespuesta: JSON.stringify(resumenMP),
                 },
             });
-            if (transaccionExpirada.count !== 1) {
-                return { procesado: false, estado: transaccion.estado };
+            
+            await this.ajustarStock(tx, venta.detalleVenta, []);
+            if (tx.movimientoCaja?.updateMany) {
+                await tx.movimientoCaja.updateMany({
+                    where: { ventaId: venta.id, origen: 'COBRO_VENTA', deletedAt: null },
+                    data: { estado: 'CANCELADO', deletedAt: new Date() },
+                });
             }
-
-            const ventaCancelada = await tx.venta.updateMany({
-                where: { id: venta.id, estado: 'pendiente_pago', deletedAt: null },
+            await tx.venta.update({
+                where: { id: venta.id },
                 data: {
                     estado: 'cancelada',
                     motivoCancelacion: 'Pago no completado: vencio el enlace de Mercado Pago',
@@ -867,6 +1066,9 @@ async obtenerResumenVentasPorApertura(aperturaCajaId, client = this.prisma) {
     let totalVentas = currency(0);
     let cantidadVentas = 0;
     let totalVentasEfectivo = currency(0);
+    let totalVentasTarjeta = currency(0);
+    let totalVentasTransferencia = currency(0);
+    let totalVentasMercadoPago = currency(0);
     let totalVentasEfectivoCanceladas = currency(0);
     let totalVentasCanceladas = currency(0);
     let cantidadVentasCanceladas = 0;
@@ -874,9 +1076,10 @@ async obtenerResumenVentasPorApertura(aperturaCajaId, client = this.prisma) {
 
     for (const venta of ventas) {
         if (String(venta.estado ?? '').trim().toLowerCase() === 'pendiente_pago') continue;
-        const totalItem = currency(venta.total);
+        const totalItem = currency(String(venta.total ?? 0));
         const esCancelada = ['cancelada', 'cancelado'].includes(String(venta.estado ?? '').trim().toLowerCase());
-        const esEfectivo = venta.metodoPago?.codigo === 'EFECTIVO';
+        const codigoMetodo = String(venta.metodoPago?.codigo ?? '').trim().toUpperCase();
+        const esEfectivo = codigoMetodo === 'EFECTIVO';
 
         if (esCancelada) {
             totalVentasCanceladas = totalVentasCanceladas.add(totalItem);
@@ -887,8 +1090,25 @@ async obtenerResumenVentasPorApertura(aperturaCajaId, client = this.prisma) {
         } else {
             totalVentas = totalVentas.add(totalItem);
             cantidadVentas += 1;
-            if (esEfectivo) {
+            const nombreMetodo = String(venta.metodoPago?.nombre ?? '').trim().toUpperCase();
+            if (esEfectivo || (!codigoMetodo && nombreMetodo.includes('EFECTIVO'))) {
                 totalVentasEfectivo = totalVentasEfectivo.add(totalItem);
+            } else if (
+                codigoMetodo === 'TERMINAL_MANUAL'
+                || codigoMetodo === 'TARJETA'
+                || (!codigoMetodo && nombreMetodo.includes('TARJETA'))
+            ) {
+                totalVentasTarjeta = totalVentasTarjeta.add(totalItem);
+            } else if (
+                codigoMetodo === 'TRANSFERENCIA'
+                || (!codigoMetodo && nombreMetodo.includes('TRANSFERENCIA'))
+            ) {
+                totalVentasTransferencia = totalVentasTransferencia.add(totalItem);
+            } else if (
+                codigoMetodo === 'MERCADO_PAGO'
+                || (!codigoMetodo && nombreMetodo.includes('MERCADO'))
+            ) {
+                totalVentasMercadoPago = totalVentasMercadoPago.add(totalItem);
             }
 
             const metodoKey = String(venta.metodoPago?.id ?? venta.metodoPagoId ?? 'sin_metodo');
@@ -909,6 +1129,48 @@ async obtenerResumenVentasPorApertura(aperturaCajaId, client = this.prisma) {
         }
     }
 
+    const visitas = typeof client.visita?.findMany === 'function'
+        ? await client.visita.findMany({
+              where: {
+                  aperturaCajaId: idApertura,
+                  deletedAt: null,
+              },
+              select: {
+                  id: true,
+                  costo: true,
+                  metodoPago: true,
+              },
+          })
+        : [];
+
+    let totalVisitas = currency(0);
+    let visitasEfectivo = currency(0);
+    let visitasTarjeta = currency(0);
+    let visitasTransferencia = currency(0);
+    const visitasMetodoMap = new Map();
+
+    for (const visita of visitas) {
+        const montoVisita = currency(String(visita.costo ?? 0));
+        const metodoVisita = String(visita.metodoPago ?? 'EFECTIVO').trim().toUpperCase();
+        totalVisitas = totalVisitas.add(montoVisita);
+        if (metodoVisita === 'EFECTIVO') {
+            visitasEfectivo = visitasEfectivo.add(montoVisita);
+        } else if (metodoVisita === 'TARJETA') {
+            visitasTarjeta = visitasTarjeta.add(montoVisita);
+        } else if (metodoVisita === 'TRANSFERENCIA') {
+            visitasTransferencia = visitasTransferencia.add(montoVisita);
+        }
+
+        const previo = visitasMetodoMap.get(metodoVisita) ?? {
+            metodoPago: metodoVisita,
+            total: currency(0),
+            cantidad: 0,
+        };
+        previo.total = previo.total.add(montoVisita);
+        previo.cantidad += 1;
+        visitasMetodoMap.set(metodoVisita, previo);
+    }
+
     const ventasPorMetodoPago = Array.from(metodosMap.values()).map((m) => ({
         metodoPagoId: m.metodoPagoId,
         codigo: m.codigo,
@@ -917,6 +1179,22 @@ async obtenerResumenVentasPorApertura(aperturaCajaId, client = this.prisma) {
         cantidad: m.cantidad,
         transacciones: m.transacciones,
     }));
+
+    const visitasPorMetodo = Array.from(visitasMetodoMap.values()).map((v) => ({
+        metodoPago: v.metodoPago,
+        total: v.total.value,
+        cantidad: v.cantidad,
+    }));
+
+    const totalVentasDigital = totalVentasTarjeta
+        .add(totalVentasTransferencia)
+        .add(totalVentasMercadoPago).value;
+
+    const totalCobrosDigitales = currency(totalVentasDigital)
+        .add(visitasTarjeta)
+        .add(visitasTransferencia).value;
+
+    const totalIngresosDia = totalVentas.add(totalVisitas).value;
 
     const promedioVentas = cantidadVentas > 0
         ? currency(totalVentas.value / cantidadVentas).value
@@ -929,6 +1207,18 @@ async obtenerResumenVentasPorApertura(aperturaCajaId, client = this.prisma) {
         promedioVentas,
         ticketPromedio: promedioVentas,
         totalVentasEfectivo: totalVentasEfectivo.value,
+        totalVentasTarjeta: totalVentasTarjeta.value,
+        totalVentasTransferencia: totalVentasTransferencia.value,
+        totalVentasMercadoPago: totalVentasMercadoPago.value,
+        totalVentasDigital,
+        totalCobrosDigitales,
+        totalIngresosDia,
+        totalVisitas: totalVisitas.value,
+        cantidadVisitas: visitas.length,
+        visitasEfectivo: visitasEfectivo.value,
+        visitasTarjeta: visitasTarjeta.value,
+        visitasTransferencia: visitasTransferencia.value,
+        visitasPorMetodo,
         ventasPorMetodoPago,
         totalVentasCanceladas: totalVentasCanceladas.value,
         cantidadVentasCanceladas,
@@ -957,10 +1247,14 @@ async obtenerResumenHistorial({ aperturaCajaId, empresaId, sucursalId } = {}) {
         ...filtroApertura,
         estado: { in: ['cancelada', 'cancelado'] },
     }, empresaId, sucursalId);
-    const whereMovimientos = this.aplicarFiltrosContexto({
-        deletedAt: null,
-        ...filtroApertura,
-    }, empresaId, sucursalId);
+    const sucursalResuelta = this.resolverSucursalId(sucursalId);
+    const whereMovimientos = {
+        ...this.aplicarFiltrosContexto({
+            deletedAt: null,
+            ...filtroApertura,
+        }, empresaId, sucursalId),
+        ...(sucursalResuelta !== null ? { sucursalId: sucursalResuelta } : {}),
+    };
 
     const [ventas, ventasCanceladas, reembolsos] = await Promise.all([
         this.prisma.venta.aggregate({
@@ -1002,6 +1296,7 @@ async create(data) {
         total: totalEnviado,
         montoRecibido: montoRecibidoEnviado,
         pago = {},
+        esCompraCliente = false,
         ...restoDatos
     } = data;
 
@@ -1154,16 +1449,39 @@ async create(data) {
         );
         const esPagoEfectivo = metodoPago.codigo === 'EFECTIVO';
         const esDigital = metodoPago.codigo === 'MERCADO_PAGO';
+        const esReservaMostrador = Boolean(esCompraCliente && !esDigital);
+
+        let expiraReservaEn = null;
+        if (esReservaMostrador) {
+            const cfgCierre = typeof tx.configuracionSistema?.findFirst === 'function'
+                ? await tx.configuracionSistema.findFirst({
+                      where: {
+                          empresaId: Number(cajaAbierta.empresaId),
+                          clave: 'horario_cierre_sucursal',
+                          deletedAt: null,
+                      },
+                      select: { valor: true },
+                  })
+                : null;
+            const horarioCierre = cfgCierre?.valor?.trim() || null;
+            expiraReservaEn = calcularExpiracionReservaMismoDia(new Date(), horarioCierre);
+            if (horarioCierre && expiraReservaEn <= new Date()) {
+                const error = new Error('La sucursal ya cerró su horario de atención de hoy. Intenta nuevamente cuando esté abierta.');
+                error.status = 409;
+                throw error;
+            }
+        }
+
         let efectivoAValidar = montoRecibidoEnviado;
         if (!efectivoAValidar || currency(efectivoAValidar).intValue < currency(total).intValue) {
             efectivoAValidar = total;
         }
-        const montoRecibido = esDigital
+        const montoRecibido = (esDigital || esReservaMostrador)
             ? null
             : esPagoEfectivo
                 ? this.validarMontoRecibido(efectivoAValidar, total)
                 : total;
-        const cambio = esPagoEfectivo
+        const cambio = (!esReservaMostrador && esPagoEfectivo)
             ? currency(montoRecibido).subtract(total).value
             : 0;
         if (esDigital && total <= 0) {
@@ -1171,6 +1489,17 @@ async create(data) {
             error.status = 400;
             throw error;
         }
+
+        const tieneEntregables = detalles.some(
+            (d) => d.tipoItem === 'PRODUCTO' || d.tipoItem === 'SERVICIO'
+        );
+        const estadoEntrega = esReservaMostrador
+            ? 'PENDIENTE_ENTREGA'
+            : !tieneEntregables
+                ? 'NO_APLICA'
+                : esCompraCliente
+                    ? 'PENDIENTE_ENTREGA'
+                    : 'ENTREGADO';
 
         const nuevaVenta = await tx.venta.create({
             data: {
@@ -1183,7 +1512,14 @@ async create(data) {
                 total,
                 montoRecibido,
                 cambio,
-                estado: esDigital ? 'pendiente_pago' : ESTADO_VENTA.COMPLETADA,
+                estado: (esDigital || esReservaMostrador) ? 'pendiente_pago' : ESTADO_VENTA.COMPLETADA,
+                estadoEntrega,
+                ...(estadoEntrega === 'ENTREGADO'
+                    ? {
+                          entregadoAt: new Date(),
+                          entregadoPor: { connect: { id: empleado.id } },
+                      }
+                    : {}),
                 detalleVenta: {
                     create: detalles,
                 },
@@ -1192,35 +1528,63 @@ async create(data) {
             include : {folioVenta : true}
         });
 
-        if (!esDigital) {
+        if (!esDigital && !esReservaMostrador) {
             await this.activarMembresiasDeVenta(tx, nuevaVenta.id, cliente.id, {
                 empresaId: Number(cajaAbierta.empresaId),
                 sucursalId: Number(cajaAbierta.sucursalId),
             });
         }
 
-        const proveedor = Object.prototype.hasOwnProperty.call(
-            PROVEEDOR_POR_CODIGO_METODO,
-            metodoPago.codigo
-        )
-            ? PROVEEDOR_POR_CODIGO_METODO[metodoPago.codigo]
-            : null;
-        if (proveedor) {
-            await pagoService.registrarCobroVenta(tx, {
-                ...pago,
-                referenciaTransferencia: pago?.referenciaTransferencia ?? pago?.referencia,
-                empresaId: Number(cajaAbierta.empresaId),
-                sucursalId: Number(cajaAbierta.sucursalId),
-                aperturaCajaId: Number(cajaAbierta.id),
-                empleadoId: Number(cajaAbierta.empleadoId),
-                ventaId: nuevaVenta.id,
-                folioVenta: nuevaVenta.folioVenta.id,
-                proveedor,
-                monto: total,
-                uuidIdempotencia: uuidIdempotencia ?? null,
-                efectivoRecibido: montoRecibido,
-                cambio,
+        if (esReservaMostrador) {
+            const proveedorReserva = Object.prototype.hasOwnProperty.call(
+                PROVEEDOR_POR_CODIGO_METODO,
+                metodoPago.codigo
+            )
+                ? PROVEEDOR_POR_CODIGO_METODO[metodoPago.codigo]
+                : 'EFECTIVO';
+            await tx.transaccionPago.create({
+                data: {
+                    empresaId: Number(cajaAbierta.empresaId),
+                    sucursalId: Number(cajaAbierta.sucursalId),
+                    ventaId: nuevaVenta.id,
+                    uuidIdempotencia: uuidIdempotencia || pagoService.generarIdempotenciaKey(),
+                    proveedor: proveedorReserva,
+                    referenciaExterna: `RESERVA_MOSTRADOR_${nuevaVenta.folioVenta.id}`,
+                    monto: total,
+                    moneda: 'MXN',
+                    estado: 'PENDIENTE',
+                    concepto: `Reserva pagar al recoger folio #${nuevaVenta.folioVenta.id}`,
+                    metadatos: {
+                        reservaMostrador: true,
+                        tipoCobro: 'PAGAR_AL_RECOGER',
+                        expiresAt: expiraReservaEn.toISOString(),
+                    },
+                },
             });
+        } else {
+            const proveedor = Object.prototype.hasOwnProperty.call(
+                PROVEEDOR_POR_CODIGO_METODO,
+                metodoPago.codigo
+            )
+                ? PROVEEDOR_POR_CODIGO_METODO[metodoPago.codigo]
+                : null;
+            if (proveedor) {
+                await pagoService.registrarCobroVenta(tx, {
+                    ...pago,
+                    referenciaTransferencia: pago?.referenciaTransferencia ?? pago?.referencia,
+                    empresaId: Number(cajaAbierta.empresaId),
+                    sucursalId: Number(cajaAbierta.sucursalId),
+                    aperturaCajaId: Number(cajaAbierta.id),
+                    empleadoId: Number(cajaAbierta.empleadoId),
+                    ventaId: nuevaVenta.id,
+                    folioVenta: nuevaVenta.folioVenta.id,
+                    proveedor,
+                    monto: total,
+                    uuidIdempotencia: uuidIdempotencia ?? null,
+                    efectivoRecibido: montoRecibido,
+                    cambio,
+                });
+            }
         }
 
         if (esDigital) {
@@ -1238,7 +1602,10 @@ async create(data) {
             });
         }
 
-        await this.ajustarStock(tx, [], detalles);
+        await this.ajustarStock(tx, [], detalles, {
+            empresaId: Number(cajaAbierta.empresaId),
+            sucursalId: Number(cajaAbierta.sucursalId),
+        });
 
         return { ventaId: nuevaVenta.id, esPagoMercadoPago: esDigital };
     });
@@ -1344,7 +1711,16 @@ async cancel(id, motivoCancelacion, {
             );
         }
         if (venta.estado === 'pendiente_pago') {
-            await this.ajustarStock(tx, venta.detalleVenta, []);
+            await this.ajustarStock(tx, venta.detalleVenta, [], {
+                empresaId: Number(caja.empresaId),
+                sucursalId: Number(caja.sucursalId),
+            });
+            if (tx.movimientoCaja?.updateMany) {
+                await tx.movimientoCaja.updateMany({
+                    where: { ventaId, origen: 'COBRO_VENTA', deletedAt: null },
+                    data: { estado: 'CANCELADO', deletedAt: new Date() },
+                });
+            }
             if (pagoMercadoPago) {
             const metadatos = pagoMercadoPago.metadatos && typeof pagoMercadoPago.metadatos === 'object'
                 ? pagoMercadoPago.metadatos
@@ -1488,6 +1864,33 @@ async cancel(id, motivoCancelacion, {
             origenMovimiento: 'CANCELACION',
             conceptoMovimiento: `Cancelación de venta folio ${venta.folioVenta?.id ?? venta.id} (reembolso en ${metodoPagoReembolso.nombre || metodoPagoReembolso.codigo})`,
         });
+
+        const membresiaIds = (venta.detalleVenta ?? [])
+            .map((d) => d.clienteMembresiaId)
+            .filter((mid) => Number.isInteger(Number(mid)) && Number(mid) > 0)
+            .map(Number);
+
+        if (membresiaIds.length > 0 && tx.estadoMembresia?.findFirst && tx.clienteMembresia?.updateMany) {
+            const estadoCancelada = await tx.estadoMembresia.findFirst({
+                where: {
+                    nombre: 'Cancelada',
+                    ...(caja.empresaId ? { empresaId: Number(caja.empresaId) } : {}),
+                },
+            });
+            if (estadoCancelada) {
+                await tx.clienteMembresia.updateMany({
+                    where: {
+                        id: { in: membresiaIds },
+                        deletedAt: null,
+                    },
+                    data: {
+                        estadoMembresiaId: estadoCancelada.id,
+                        renovacionAutomatica: false,
+                    },
+                });
+            }
+        }
+
         return tx.venta.findUnique({
             where: { id: ventaId },
             omit: this.omit,
@@ -1791,7 +2194,7 @@ async prepararDetalles(tx, items, detallesViejos = [], contexto = {}) {
 }
 
 
-async ajustarStock(tx, detallesViejos, detallesNuevos) {
+async ajustarStock(tx, detallesViejos, detallesNuevos, { empresaId = null, sucursalId = null } = {}) {
     const filtrarProductos = (detalles) =>
         detalles.filter((d) => d.tipoItem === 'PRODUCTO');
 
@@ -1872,7 +2275,12 @@ async ajustarStock(tx, detallesViejos, detallesNuevos) {
             where: {
                 productoId,
                 deletedAt: null,
-                almacen: { deletedAt: null, activo: true },
+                almacen: {
+                    deletedAt: null,
+                    activo: true,
+                    ...(empresaId ? { empresaId: Number(empresaId) } : {}),
+                    ...(sucursalId && sucursalId !== 'todas' ? { sucursalId: Number(sucursalId) } : {}),
+                },
             },
             include: {
                 almacen: { select: { id: true, esPrincipal: true, empresaId: true, sucursalId: true } },
@@ -1961,6 +2369,305 @@ async ajustarStock(tx, detallesViejos, detallesNuevos) {
         }
     }
 }
+    async validarEntregaQr(codigo, { empresaId = null, sucursalId = null } = {}) {
+        const verificado = verificarPayloadQrTicket(codigo);
+        if (!verificado.valido) {
+            const error = new Error(verificado.motivo || 'Código QR de ticket inválido');
+            error.status = 400;
+            throw error;
+        }
+
+        let ventaIdObjetivo = verificado.ventaId;
+        if (!ventaIdObjetivo && verificado.folioId) {
+            const coincidencia = await this.prisma.venta.findFirst({
+                where: this.aplicarContextoVenta(
+                    {
+                        deletedAt: null,
+                        OR: [
+                            { folioVentaId: Number(verificado.folioId) },
+                            { id: Number(verificado.folioId) },
+                        ],
+                    },
+                    empresaId,
+                    sucursalId
+                ),
+                select: { id: true },
+            });
+            ventaIdObjetivo = coincidencia?.id ?? null;
+        }
+
+        if (ventaIdObjetivo) {
+            await this.expirarReservasMostradorVencidas(ventaIdObjetivo);
+        }
+
+        const venta = ventaIdObjetivo ? await this.getById(ventaIdObjetivo) : null;
+        if (!venta) {
+            const error = new Error('No se encontró la venta asociada al código QR');
+            error.status = 404;
+            throw error;
+        }
+
+        const apertura = venta.aperturaCajaId
+            ? await this.prisma.aperturaCaja.findUnique({
+                  where: { id: venta.aperturaCajaId },
+                  select: { empresaId: true, sucursalId: true },
+              })
+            : null;
+
+        if (empresaId && apertura && Number(apertura.empresaId) !== Number(empresaId)) {
+            const error = new Error('El ticket pertenece a otra empresa');
+            error.status = 403;
+            throw error;
+        }
+        if (verificado.folioId && venta.folioVenta?.id && Number(venta.folioVenta.id) !== Number(verificado.folioId)) {
+            const error = new Error('El folio del código QR no coincide con la venta');
+            error.status = 400;
+            throw error;
+        }
+
+        const estadoLower = String(venta.estado ?? '').trim().toLowerCase();
+        const esCompletada = estadoLower === 'completada' || estadoLower === 'completado';
+        const esPendientePago = estadoLower === 'pendiente_pago';
+        const esReservaMostrador = Boolean(venta.esReservaMostrador);
+        const requiereCobro = esPendientePago && esReservaMostrador;
+        const estadoEntrega = venta.estadoEntrega ?? 'NO_APLICA';
+        const yaEntregada = estadoEntrega === 'ENTREGADO';
+        const puedeEntregar = estadoEntrega === 'PENDIENTE_ENTREGA' && (esCompletada || requiereCobro);
+
+        return {
+            valido: true,
+            puedeEntregar,
+            requiereCobro,
+            esReservaMostrador,
+            reservaExpiraEn: venta.reservaExpiraEn ?? null,
+            yaEntregada,
+            estadoVenta: venta.estado,
+            estadoEntrega,
+            sucursalIdCompra: apertura?.sucursalId ?? null,
+            venta,
+        };
+    }
+
+    async confirmarEntregaVenta(ventaId, {
+        empresaId = null,
+        sucursalId = null,
+        empleadoId = null,
+        metodoPagoId = null,
+        codigoMetodoPago = null,
+        montoRecibido = null,
+        referencia = null,
+        folioVoucher = null,
+    } = {}) {
+        const id = this.validarId(ventaId, 'la venta');
+        await this.expirarReservasMostradorVencidas(id);
+
+        const ventaExistente = await this.prisma.venta.findFirst({
+            where: { id, deletedAt: null },
+            include: {
+                aperturaCaja: { select: { id: true, estado: true, empresaId: true, sucursalId: true, empleadoId: true } },
+                folioVenta: { select: { id: true } },
+                transaccionesPago: {
+                    where: { deletedAt: null },
+                    orderBy: { id: 'desc' },
+                    take: 1,
+                },
+            },
+        });
+        if (!ventaExistente) {
+            const error = new Error('La venta especificada no existe');
+            error.status = 404;
+            throw error;
+        }
+        if (empresaId && ventaExistente.aperturaCaja && Number(ventaExistente.aperturaCaja.empresaId) !== Number(empresaId)) {
+            const error = new Error('No tienes acceso a esta venta');
+            error.status = 403;
+            throw error;
+        }
+
+        const estadoVenta = String(ventaExistente.estado ?? '').trim().toLowerCase();
+        const txPendiente = ventaExistente.transaccionesPago?.[0] ?? null;
+        const esReservaMostrador = txPendiente?.metadatos?.reservaMostrador === true;
+
+        if (estadoVenta === 'cancelada' || estadoVenta === 'cancelado') {
+            const error = new Error(ventaExistente.motivoCancelacion || 'Esta venta o reserva fue cancelada o venció');
+            error.status = 409;
+            throw error;
+        }
+        if (ventaExistente.estadoEntrega === 'NO_APLICA') {
+            const error = new Error('Esta venta no contiene productos o servicios que requieran entrega física');
+            error.status = 409;
+            throw error;
+        }
+        if (ventaExistente.estadoEntrega === 'ENTREGADO') {
+            const error = new Error('Los productos o servicios de esta venta ya fueron entregados previamente');
+            error.status = 409;
+            throw error;
+        }
+
+        if (estadoVenta === 'pendiente_pago') {
+            if (!esReservaMostrador) {
+                const error = new Error('Esta venta tiene un pago en línea pendiente de confirmación.');
+                error.status = 409;
+                throw error;
+            }
+
+            await this.prisma.$transaction(async (tx) => {
+                const empresaDestino = Number(empresaId ?? ventaExistente.aperturaCaja?.empresaId ?? 1);
+                const sucursalDestino = Number(
+                    sucursalId && sucursalId !== 'todas'
+                        ? sucursalId
+                        : (ventaExistente.aperturaCaja?.sucursalId ?? 1)
+                );
+
+                let aperturaActiva = null;
+                if (ventaExistente.aperturaCajaId) {
+                    const apOriginal = await tx.aperturaCaja.findFirst({
+                        where: {
+                            id: ventaExistente.aperturaCajaId,
+                            estado: 'ABIERTA',
+                            deletedAt: null,
+                        },
+                    });
+                    if (apOriginal) aperturaActiva = apOriginal;
+                }
+                if (!aperturaActiva) {
+                    aperturaActiva = await tx.aperturaCaja.findFirst({
+                        where: {
+                            empresaId: empresaDestino,
+                            sucursalId: sucursalDestino,
+                            estado: 'ABIERTA',
+                            deletedAt: null,
+                        },
+                        orderBy: { id: 'desc' },
+                    });
+                }
+                if (!aperturaActiva) {
+                    const error = new Error('Debes tener una caja abierta en esta sucursal para cobrar y entregar la reserva.');
+                    error.status = 409;
+                    throw error;
+                }
+
+                const codigoNormalizado = String(codigoMetodoPago ?? '').trim().toUpperCase();
+                let metodoReal = null;
+                if (metodoPagoId) {
+                    metodoReal = await tx.metodoPago.findFirst({
+                        where: { id: Number(metodoPagoId), estado: 'activo', deletedAt: null },
+                    });
+                } else if (codigoNormalizado) {
+                    const codigoBusqueda = codigoNormalizado === 'TERMINAL_MANUAL' ? 'TARJETA' : codigoNormalizado;
+                    metodoReal = await tx.metodoPago.findFirst({
+                        where: { codigo: codigoBusqueda, estado: 'activo', deletedAt: null },
+                    });
+                }
+                if (!metodoReal) {
+                    metodoReal = await tx.metodoPago.findFirst({
+                        where: { codigo: 'EFECTIVO', estado: 'activo', deletedAt: null },
+                    });
+                }
+                if (!metodoReal) {
+                    const error = new Error('No se encontró un método de pago activo para completar el cobro.');
+                    error.status = 400;
+                    throw error;
+                }
+
+                const codigoFinal = String(metodoReal.codigo ?? 'EFECTIVO').trim().toUpperCase();
+                const proveedorFinal = PROVEEDOR_POR_CODIGO_METODO[codigoFinal] ?? 'EFECTIVO';
+                const totalVenta = Number(ventaExistente.total ?? 0);
+                let montoRecibidoFinal = totalVenta;
+                let cambioFinal = 0;
+
+                if (codigoFinal === 'EFECTIVO') {
+                    const recibidoNum = montoRecibido !== null && montoRecibido !== undefined && montoRecibido !== ''
+                        ? Number(montoRecibido)
+                        : totalVenta;
+                    if (!Number.isFinite(recibidoNum) || currency(recibidoNum).intValue < currency(totalVenta).intValue) {
+                        const error = new Error(`El efectivo recibido ($${Number(recibidoNum || 0).toFixed(2)}) es menor al total ($${totalVenta.toFixed(2)}).`);
+                        error.status = 400;
+                        throw error;
+                    }
+                    montoRecibidoFinal = currency(recibidoNum).value;
+                    cambioFinal = currency(montoRecibidoFinal).subtract(totalVenta).value;
+                }
+
+                const empleadoCobroId = Number(empleadoId || aperturaActiva.empleadoId || ventaExistente.empleadoId);
+                const ahora = new Date();
+
+                await tx.venta.update({
+                    where: { id },
+                    data: {
+                        estado: ESTADO_VENTA.COMPLETADA,
+                        aperturaCajaId: aperturaActiva.id,
+                        metodoPagoId: metodoReal.id,
+                        montoRecibido: montoRecibidoFinal,
+                        cambio: cambioFinal,
+                        estadoEntrega: 'ENTREGADO',
+                        entregadoAt: ahora,
+                        entregadoPorEmpleadoId: empleadoCobroId,
+                    },
+                });
+
+                const refClean = typeof referencia === 'string' && referencia.trim() ? referencia.trim().slice(0, 120) : null;
+                const voucherClean = typeof folioVoucher === 'string' && folioVoucher.trim() ? folioVoucher.trim().slice(0, 100) : null;
+                const folioNum = ventaExistente.folioVenta?.id ?? id;
+
+                const txActualizada = txPendiente
+                    ? await tx.transaccionPago.update({
+                          where: { id: txPendiente.id },
+                          data: {
+                              proveedor: proveedorFinal,
+                              estado: 'APROBADO',
+                              folioVoucher: voucherClean || refClean || txPendiente.folioVoucher,
+                              referenciaExterna: `${proveedorFinal}_COBRO_ENTREGA_${folioNum}`,
+                              metadatos: {
+                                  ...(txPendiente.metadatos && typeof txPendiente.metadatos === 'object' ? txPendiente.metadatos : {}),
+                                  cobradoAlEntregarAt: ahora.toISOString(),
+                                  metodoCobroFinal: codigoFinal,
+                                  ...(refClean ? { referencia: refClean } : {}),
+                              },
+                          },
+                      })
+                    : null;
+
+                await pagoService.registrarMovimientoCobro(tx, {
+                    empresaId: Number(aperturaActiva.empresaId),
+                    sucursalId: Number(aperturaActiva.sucursalId),
+                    aperturaCajaId: Number(aperturaActiva.id),
+                    empleadoId: empleadoCobroId,
+                    ventaId: id,
+                    transaccionPagoId: txActualizada?.id ?? null,
+                    monto: totalVenta,
+                    concepto: `Cobro en ${metodoReal.nombre.toLowerCase()} de reserva folio ${folioNum}`,
+                    proveedor: proveedorFinal,
+                    estado: 'VALIDADO',
+                });
+
+                await this.activarMembresiasDeVenta(tx, id, ventaExistente.clienteId, {
+                    empresaId: Number(aperturaActiva.empresaId),
+                    sucursalId: Number(aperturaActiva.sucursalId),
+                });
+            });
+
+            return this.getById(id);
+        }
+
+        if (estadoVenta !== 'completada' && estadoVenta !== 'completado') {
+            const error = new Error('Solo se pueden entregar ventas con pago completado');
+            error.status = 409;
+            throw error;
+        }
+
+        await this.prisma.venta.update({
+            where: { id },
+            data: {
+                estadoEntrega: 'ENTREGADO',
+                entregadoAt: new Date(),
+                entregadoPorEmpleadoId: empleadoId ? Number(empleadoId) : null,
+            },
+        });
+
+        return this.getById(id);
+    }
+
     //Permite hacer el calculo total de la venta
     calcularTotal(detalles) {
         const subtotal = detalles.reduce((acc, d) => acc.add(d.subtotal), currency(0));

@@ -4,6 +4,7 @@ import { tokenDao } from '../dao/TokenDao.js';
 import { clienteService } from '../services/ClienteService.js';
 import { usuarioService } from '../services/UsuarioService.js';
 import { BaseController } from './BaseController.js';
+import { obtenerOpcionesCookie } from '../utils/utilesSeguridad.js';
 
 export class ClienteController extends BaseController {
     constructor() {
@@ -189,12 +190,9 @@ export class ClienteController extends BaseController {
 
             const token = await tokenDao.crearTokenSesion(nuevoUsuario.id);
 
-            const opcionesCookies = {
-                httpOnly: true,
-                secure: process.env.NODE_ENV === 'production',
-                sameSite: 'strict',
+            const opcionesCookies = obtenerOpcionesCookie(req, {
                 maxAge: token.registro.tiempoVida * 1000
-            };
+            });
 
             res.cookie('token', token.token, opcionesCookies);
 
@@ -217,12 +215,9 @@ export class ClienteController extends BaseController {
                 throw new Error("Credenciales inválidas");
             }
 
-            const opcionesCookies = {
-                httpOnly: true,
-                secure: process.env.NODE_ENV === 'production',
-                sameSite: 'strict',
+            const opcionesCookies = obtenerOpcionesCookie(req, {
                 maxAge: token.registro.tiempoVida * 1000
-            };
+            });
 
             res.cookie('token', token.token, opcionesCookies);
             return this.respuestaExito(

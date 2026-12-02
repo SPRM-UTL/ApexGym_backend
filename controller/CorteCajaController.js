@@ -21,11 +21,17 @@ export class CorteCajaController extends BaseController {
 
             this.validarCampos({ aperturaCajaId, empleadoId, efectivoContado, observaciones });
 
-            // Obtener la apertura con su monto inicial
-            const apertura = await prisma.aperturaCaja.findUnique({
-                where: { id: Number(aperturaCajaId), deletedAt: null },
+            const empresaId = this.obtenerEmpresaId(req);
+            const sucursalId = this.obtenerSucursalId(req);
+
+            const apertura = await prisma.aperturaCaja.findFirst({
+                where: this.dao.aplicarFiltrosContexto(
+                    { id: Number(aperturaCajaId), deletedAt: null },
+                    empresaId,
+                    sucursalId
+                ),
             });
-            if (!apertura) throw new Error('La apertura de caja especificada no existe');
+            if (!apertura) throw new Error('La apertura de caja especificada no existe en esta sucursal');
             if (apertura.estado !== 'ABIERTA')
                 throw new Error('La apertura de caja ya está cerrada, no se puede generar otro corte');
 
@@ -53,17 +59,31 @@ export class CorteCajaController extends BaseController {
                 const aperturas = await tx.$queryRaw`
                     SELECT id, estado, monto_inicial AS montoInicial,
                            desglose_inicio AS desgloseInicio,
-                           empleado_id AS empleadoId
+                           empleado_id AS empleadoId,
+                           empresa_id AS empresaId,
+                           sucursal_id AS sucursalId
                     FROM aperturas_caja
                     WHERE id = ${Number(aperturaCajaId)} AND deleted_at IS NULL
                     FOR UPDATE
                 `;
-                const apertura = aperturas[0];
-                if (!apertura) throw new Error('La apertura de caja especificada no existe');
-                if (apertura.estado !== 'ABIERTA') {
+                const aperturaBloqueada = aperturas[0];
+                if (!aperturaBloqueada) throw new Error('La apertura de caja especificada no existe');
+                if (empresaId && Number(aperturaBloqueada.empresaId) !== Number(empresaId)) {
+                    throw new Error('La apertura de caja pertenece a otra empresa');
+                }
+                if (sucursalId && sucursalId !== 'todas' && Number(aperturaBloqueada.sucursalId) !== Number(sucursalId)) {
+                    throw new Error('La apertura de caja pertenece a otra sucursal');
+                }
+                if (aperturaBloqueada.estado !== 'ABIERTA') {
                     throw new Error('La apertura de caja ya está cerrada, no se puede generar otro corte');
                 }
 
+                await ventaDao.expirarPagosPendientesEnApertura(
+                    tx,
+                    Number(aperturaCajaId),
+                    new Date(),
+                    { cerrarTurno: true }
+                );
                 const ventasPagoPendientes = await tx.venta.count({
                     where: {
                         aperturaCajaId: Number(aperturaCajaId),
@@ -78,18 +98,17 @@ export class CorteCajaController extends BaseController {
                 }
 
                 // 2. Verificar que no existan movimientos pendientes de validar
-                const movimientosPendientes = await tx.movimientoCaja.count({
+                const movimientosPendientesTx = await tx.movimientoCaja.count({
                     where: {
                         aperturaCajaId: Number(aperturaCajaId),
                         estado: 'PENDIENTE',
                         deletedAt: null,
                     },
                 });
-                if (movimientosPendientes > 0) {
-                    throw new Error(`No se puede realizar el corte de caja: existen ${movimientosPendientes} movimiento(s) pendientes de validar en este turno. Valide todos los movimientos antes de cerrar la caja.`);
+                if (movimientosPendientesTx > 0) {
+                    throw new Error(`No se puede realizar el corte de caja: existen ${movimientosPendientesTx} movimiento(s) pendientes de validar en este turno. Valide todos los movimientos antes de cerrar la caja.`);
                 }
 
-                // 3. Sumar movimientos, ventas y devoluciones de esta apertura
                 const [
                     totalesGenerales,
                     totalesEfectivo,
@@ -100,7 +119,13 @@ export class CorteCajaController extends BaseController {
                     obtenerTotalesMovimientos({ aperturaCajaId: Number(aperturaCajaId), soloEfectivo: true, client: tx }),
                     ventaDao.obtenerResumenVentasPorApertura(Number(aperturaCajaId), tx),
                     tx.devolucion.aggregate({
-                        where: { aperturaCajaId: Number(aperturaCajaId) },
+                        where: {
+                            aperturaCajaId: Number(aperturaCajaId),
+                            estadoReembolso: 'COMPLETADA',
+                            venta: {
+                                estado: { notIn: ['cancelada', 'cancelado'] },
+                            },
+                        },
                         _sum: { monto: true },
                     }),
                 ]);
@@ -108,7 +133,7 @@ export class CorteCajaController extends BaseController {
                 const totalEntradas = totalesGenerales.totalEntradas;
                 const totalSalidas = totalesGenerales.totalSalidas;
                 const totalDevoluciones = currency(String(sumaDevoluciones._sum.monto ?? 0)).value;
-                const montoInicial = currency(String(apertura.montoInicial ?? 0)).value;
+                const montoInicial = currency(String(aperturaBloqueada.montoInicial ?? 0)).value;
 
                 const efectivoEsperado = calcularEfectivoEsperado({
                     montoInicial,
@@ -119,7 +144,7 @@ export class CorteCajaController extends BaseController {
                 const diferencia = currency(Number(efectivoContado)).subtract(efectivoEsperado).value;
 
                 // Validar justificación obligatoria si existe faltante o sobrante
-                if (Math.abs(diferencia) > 0.01 && (!observaciones || !observaciones.trim())) {
+                if (Math.abs(diferencia) >= 0.01 && (!observaciones || !observaciones.trim())) {
                     const tipoDiff = diferencia < 0 ? 'faltante' : 'sobrante';
                     const montoDiff = Math.abs(diferencia).toFixed(2);
                     const contadoStr = Number(efectivoContado).toFixed(2);
@@ -129,9 +154,10 @@ export class CorteCajaController extends BaseController {
                     );
                 }
 
-                // 4. Guardar el corte con los tres totales
                 const corte = await tx.corteCaja.create({
                     data: {
+                        empresaId: Number(aperturaBloqueada.empresaId),
+                        sucursalId: Number(aperturaBloqueada.sucursalId),
                         aperturaCajaId: Number(aperturaCajaId),
                         empleadoId: Number(empleadoId),
                         efectivoContado: Number(efectivoContado),
@@ -141,12 +167,16 @@ export class CorteCajaController extends BaseController {
                         totalSalidasEfectivo: totalesEfectivo.totalSalidas,
                         totalVentas: resumenVentas.totalVentas,
                         totalVentasEfectivo: resumenVentas.totalVentasEfectivo,
+                        totalVentasTarjeta: resumenVentas.totalVentasTarjeta ?? 0,
+                        totalVentasTransferencia: resumenVentas.totalVentasTransferencia ?? 0,
+                        totalVentasDigital: resumenVentas.totalVentasDigital ?? 0,
+                        totalVisitas: resumenVentas.totalVisitas ?? 0,
                         totalVentasCanceladas: resumenVentas.totalVentasCanceladas,
                         totalDevoluciones,
                         efectivoEsperado,
                         diferencia,
                         estado: 'PENDIENTE',
-                        desgloseInicio: typeof desgloseInicio === 'object' ? JSON.stringify(desgloseInicio) : (desgloseInicio || apertura.desgloseInicio || null),
+                        desgloseInicio: typeof desgloseInicio === 'object' ? JSON.stringify(desgloseInicio) : (desgloseInicio || aperturaBloqueada.desgloseInicio || null),
                         desgloseFin: typeof desgloseFin === 'object' ? JSON.stringify(desgloseFin) : (desgloseFin || null),
                         observaciones: observaciones ? observaciones.trim() : null,
                         fechaCorte: new Date(),
@@ -190,16 +220,18 @@ export class CorteCajaController extends BaseController {
             const id = Number(req.params.id);
             if (isNaN(id)) throw new Error('ID de corte no válido');
 
-            const corte = await this.dao.getById(id);
+            const corte = await this.dao.getById(id, this.obtenerEmpresaId(req), this.obtenerSucursalId(req));
             if (!corte) return this.respuestaNoEncontrado(res, 'Corte de caja no encontrado');
 
             let resumenVentas = null;
             let totalesGenerales = null;
+            let totalesEfectivo = null;
             if (corte.aperturaCajaId) {
                 try {
-                    [resumenVentas, totalesGenerales] = await Promise.all([
+                    [resumenVentas, totalesGenerales, totalesEfectivo] = await Promise.all([
                         ventaDao.obtenerResumenVentasPorApertura(corte.aperturaCajaId),
                         obtenerTotalesMovimientos({ aperturaCajaId: corte.aperturaCajaId }),
+                        obtenerTotalesMovimientos({ aperturaCajaId: corte.aperturaCajaId, soloEfectivo: true }),
                     ]);
                 } catch {
                     resumenVentas = null;
@@ -208,10 +240,23 @@ export class CorteCajaController extends BaseController {
 
             return this.respuestaExito(res, {
                 ...corte,
-                totalEntradasEfectivo: Number(corte.totalEntradasEfectivo ?? corte.totalVentasEfectivo ?? 0),
-                totalSalidasEfectivo: Number(corte.totalSalidasEfectivo ?? 0),
+                totalEntradasEfectivo: totalesEfectivo ? totalesEfectivo.totalEntradas : Number(corte.totalEntradasEfectivo ?? corte.totalVentasEfectivo ?? 0),
+                totalSalidasEfectivo: totalesEfectivo ? totalesEfectivo.totalSalidas : Number(corte.totalSalidasEfectivo ?? 0),
                 totalEntradasGenerales: totalesGenerales ? totalesGenerales.totalEntradas : Number(corte.totalEntradas ?? 0),
                 totalSalidasGenerales: totalesGenerales ? totalesGenerales.totalSalidas : Number(corte.totalSalidas ?? 0),
+                totalVentasEfectivo: resumenVentas ? resumenVentas.totalVentasEfectivo : Number(corte.totalVentasEfectivo ?? 0),
+                totalVentasTarjeta: resumenVentas ? resumenVentas.totalVentasTarjeta : Number(corte.totalVentasTarjeta ?? 0),
+                totalVentasTransferencia: resumenVentas ? resumenVentas.totalVentasTransferencia : Number(corte.totalVentasTransferencia ?? 0),
+                totalVentasMercadoPago: resumenVentas?.totalVentasMercadoPago ?? 0,
+                totalVentasDigital: resumenVentas ? resumenVentas.totalVentasDigital : Number(corte.totalVentasDigital ?? 0),
+                totalCobrosDigitales: resumenVentas?.totalCobrosDigitales ?? Number(corte.totalVentasDigital ?? 0),
+                totalIngresosDia: resumenVentas?.totalIngresosDia ?? Number(corte.totalVentas ?? 0),
+                totalVisitas: resumenVentas ? resumenVentas.totalVisitas : Number(corte.totalVisitas ?? 0),
+                visitasEfectivo: resumenVentas?.visitasEfectivo ?? 0,
+                visitasTarjeta: resumenVentas?.visitasTarjeta ?? 0,
+                visitasTransferencia: resumenVentas?.visitasTransferencia ?? 0,
+                cantidadVisitas: resumenVentas?.cantidadVisitas ?? 0,
+                visitasPorMetodo: resumenVentas?.visitasPorMetodo ?? [],
                 ventasPorMetodoPago: resumenVentas?.ventasPorMetodoPago ?? [],
                 totalesVentas: resumenVentas ?? null,
             }, 'Corte obtenido exitosamente');
@@ -233,13 +278,16 @@ export class CorteCajaController extends BaseController {
             const id = Number(req.params.id);
             if (isNaN(id)) throw new Error('ID de corte no válido');
 
-            const corte = await this.dao.getById(id);
+            const empresaId = this.obtenerEmpresaId(req);
+            const sucursalId = this.obtenerSucursalId(req);
+
+            const corte = await this.dao.getById(id, empresaId, sucursalId);
             if (!corte) return this.respuestaNoEncontrado(res, 'Corte de caja no encontrado');
 
             const registro = await this.dao.update(id, {
                 estado: 'VALIDADO',
                 fechaValidacion: new Date(),
-            });
+            }, empresaId, sucursalId);
 
             return this.respuestaExito(res, registro, 'Corte de caja validado exitosamente');
         } catch (error) {
@@ -251,7 +299,11 @@ export class CorteCajaController extends BaseController {
         try {
             const aperturaCajaId = Number(req.params.aperturaCajaId);
             if (isNaN(aperturaCajaId)) throw new Error('ID de apertura no válido');
-            const registros = await this.dao.getByApertura(aperturaCajaId);
+            const registros = await this.dao.getByApertura(
+                aperturaCajaId,
+                this.obtenerEmpresaId(req),
+                this.obtenerSucursalId(req)
+            );
             return this.respuestaExito(res, registros, 'Cortes obtenidos exitosamente');
         } catch (error) {
             return this.respuestaError(res, error);

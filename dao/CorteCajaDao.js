@@ -45,9 +45,9 @@ export class CorteCajaDao extends BaseDao {
         });
     }
 
-    async getByApertura(aperturaCajaId) {
+    async getByApertura(aperturaCajaId, empresaId = undefined, sucursalId = undefined) {
         return this.prisma.corteCaja.findMany({
-            where: { aperturaCajaId, deletedAt: null },
+            where: this.aplicarFiltrosContexto({ aperturaCajaId, deletedAt: null }, empresaId, sucursalId),
             omit: this.omit,
             include: INCLUDE_DEFAULT,
             orderBy: { fechaCorte: 'desc' },

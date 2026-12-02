@@ -33,9 +33,9 @@ export class AperturaCajaDao extends BaseDao {
         });
     }
 
-    async getAbiertas() {
+    async getAbiertas(empresaId = undefined, sucursalId = undefined) {
         return this.prisma.aperturaCaja.findMany({
-            where: { estado: 'ABIERTA', deletedAt: null },
+            where: this.aplicarFiltrosContexto({ estado: 'ABIERTA', deletedAt: null }, empresaId, sucursalId),
             omit: this.omit,
             include: INCLUDE_DEFAULT,
             orderBy: [{ id: 'desc' }, { fechaApertura: 'desc' }],

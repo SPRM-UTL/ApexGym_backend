@@ -28,6 +28,7 @@ export class VentaController extends BaseController {
                 : '';
             const busqueda = typeof req.query.q === 'string' ? req.query.q.trim() : '';
             const estado = req.query.estado;
+            const estadoEntrega = req.query.estadoEntrega;
             const metodoPagoId = req.query.metodoPagoId === undefined
                 ? undefined
                 : this.leerId(req.query.metodoPagoId, 'método de pago');
@@ -37,7 +38,8 @@ export class VentaController extends BaseController {
                 ? undefined
                 : Number(req.query.aperturaCajaId);
             const empresaId = this.obtenerEmpresaId(req);
-            const sucursalId = this.obtenerSucursalId(req);
+            const esCliente = Boolean(req.usuario?.esCliente || req.user?.esCliente);
+            const sucursalId = esCliente ? 'todas' : this.obtenerSucursalId(req);
 
             if (
                 !Number.isSafeInteger(pagina) || pagina < 1
@@ -48,6 +50,7 @@ export class VentaController extends BaseController {
                 || (req.query.q !== undefined && typeof req.query.q !== 'string')
                 || busqueda.length > 100
                 || (estado !== undefined && !['completada', 'cancelada', 'pendiente_pago', 'reembolsado'].includes(estado))
+                || (estadoEntrega !== undefined && !['PENDIENTE_ENTREGA', 'ENTREGADO', 'NO_APLICA'].includes(estadoEntrega))
                 || (fechaDesde && fechaHasta && fechaDesde > fechaHasta)
             ) {
                 return res.status(400).json(new ResponseModel(
@@ -68,6 +71,7 @@ export class VentaController extends BaseController {
                 fechaHasta,
                 metodoPagoId,
                 estado,
+                estadoEntrega,
                 aperturaCajaId,
                 empresaId,
                 sucursalId,
@@ -78,6 +82,38 @@ export class VentaController extends BaseController {
             } catch (error) {
                 console.error('No se pudieron revisar vencimientos de Mercado Pago al listar ventas:', error);
             }
+            const ventasPendientes = (resultado.registros ?? []).filter(
+                (v) => String(v.estado ?? '').toLowerCase() === 'pendiente_pago'
+            );
+            if (ventasPendientes.length > 0) {
+                const reservasPendientes = ventasPendientes.filter((v) => v.esReservaMostrador);
+                const digitalesPendientes = ventasPendientes.filter((v) => !v.esReservaMostrador);
+                const tareas = [
+                    ...reservasPendientes.map((v) => ({
+                        ventaId: v.id,
+                        operacion: 'expiración de reserva de mostrador',
+                        ejecutar: () => this.dao.expirarReservasMostradorVencidas(v.id),
+                    })),
+                    ...digitalesPendientes.map((v) => ({
+                        ventaId: v.id,
+                        operacion: 'consulta del estado del pago digital',
+                        ejecutar: () => pagoService.consultarEstadoVenta(v.id, empresaId),
+                    })),
+                ];
+                const resultados = await Promise.allSettled(
+                    tareas.map(({ ejecutar }) => ejecutar())
+                );
+                resultados.forEach((resultadoTarea, indice) => {
+                    if (resultadoTarea.status === 'rejected') {
+                        const tarea = tareas[indice];
+                        console.error(
+                            `No se pudo completar la ${tarea.operacion} para la venta ${tarea.ventaId}:`,
+                            resultadoTarea.reason
+                        );
+                    }
+                });
+            }
+
             const resultadoActualizado = await this.dao.obtenerVentas({
                 pagina,
                 limite: Math.min(limiteSolicitado, 100),
@@ -88,12 +124,12 @@ export class VentaController extends BaseController {
                 fechaHasta,
                 metodoPagoId,
                 estado,
+                estadoEntrega,
                 aperturaCajaId,
                 empresaId,
                 sucursalId,
             });
             return this.respuestaExito(res, resultadoActualizado, 'Ventas obtenidas correctamente');
-
         } catch (error) {
             if (error.status === 400) {
                 return res.status(400).json(new ResponseModel(null, 1, error.message, 400));
@@ -173,35 +209,46 @@ export class VentaController extends BaseController {
             // Si es pedido en línea (sin caja o empleado explícito), asociar a la caja abierta de la sucursal
             let idAperturaFinal = aperturaCajaId ? Number(aperturaCajaId) : null;
             let idEmpleadoFinal = empleadoId ? Number(empleadoId) : null;
+            const sucursalId = this.obtenerSucursalId(req);
+            const empresaId = this.obtenerEmpresaId(req);
 
             if (!idAperturaFinal || !idEmpleadoFinal) {
-                const sucursalId = this.obtenerSucursalId(req);
-                const cajaActiva = await this.dao.prisma.aperturaCaja.findFirst({
-                    where: {
-                        sucursalId: Number(sucursalId),
-                        estado: 'ABIERTA',
-                        deletedAt: null,
-                    },
-                    orderBy: { id: 'desc' },
-                });
-
-                if (cajaActiva) {
-                    idAperturaFinal = idAperturaFinal || cajaActiva.id;
-                    idEmpleadoFinal = idEmpleadoFinal || cajaActiva.empleadoId;
-                } else {
-                    const cajaCualquiera = await this.dao.prisma.aperturaCaja.findFirst({
+                if (sucursalId && sucursalId !== 'todas' && !isNaN(Number(sucursalId))) {
+                    const cajaActiva = await this.dao.prisma.aperturaCaja.findFirst({
                         where: {
-                            empresaId: this.obtenerEmpresaId(req),
+                            sucursalId: Number(sucursalId),
+                            ...(empresaId ? { empresaId: Number(empresaId) } : {}),
                             estado: 'ABIERTA',
                             deletedAt: null,
                         },
                         orderBy: { id: 'desc' },
                     });
-                    if (cajaCualquiera) {
-                        idAperturaFinal = idAperturaFinal || cajaCualquiera.id;
-                        idEmpleadoFinal = idEmpleadoFinal || cajaCualquiera.empleadoId;
+
+                    if (cajaActiva) {
+                        idAperturaFinal = idAperturaFinal || cajaActiva.id;
+                        idEmpleadoFinal = idEmpleadoFinal || cajaActiva.empleadoId;
+                    }
+                } else {
+                    const cajaEmpresa = await this.dao.prisma.aperturaCaja.findFirst({
+                        where: {
+                            ...(empresaId ? { empresaId: Number(empresaId) } : {}),
+                            estado: 'ABIERTA',
+                            deletedAt: null,
+                        },
+                        orderBy: { id: 'desc' },
+                    });
+                    if (cajaEmpresa) {
+                        idAperturaFinal = idAperturaFinal || cajaEmpresa.id;
+                        idEmpleadoFinal = idEmpleadoFinal || cajaEmpresa.empleadoId;
                     }
                 }
+            }
+
+            if (!idAperturaFinal) {
+                const error = new Error('No hay una caja abierta en la sucursal seleccionada para procesar la venta.');
+                error.code = 'APERTURA_CAJA_CERRADA';
+                error.status = 409;
+                throw error;
             }
 
             this.validar(idAperturaFinal, clienteId, detalleVenta);
@@ -214,7 +261,7 @@ export class VentaController extends BaseController {
                 aperturaCajaId: Number(idAperturaFinal),
                 clienteId: Number(clienteId),
                 usuarioId: this.leerId(req.usuario?.id, 'usuario autenticado'),
-                empresaId: this.obtenerEmpresaId(req),
+                empresaId,
                 uuidIdempotencia,
                 metodoPagoId: this.leerId(metodoPagoId, 'método de pago'),
                 subtotal: this.leerMonto(subtotal, 'subtotal'),
@@ -222,6 +269,7 @@ export class VentaController extends BaseController {
                 montoRecibido: montoRecibido === undefined ? undefined : this.leerMonto(montoRecibido, 'monto recibido'),
                 detalleVenta: this.normalizarDetalles(detalleVenta),
                 pago: this.sanitizarPago(req.body.pago),
+                esCompraCliente: Boolean(req.usuario?.esCliente || req.user?.esCliente),
             });
 
             return this.respuestaExito(
@@ -687,6 +735,58 @@ normalizarDetalles(detalleVenta) {
             }
         }
         return sanitizado;
+    };
+
+    validarEntregaQr = async (req, res) => {
+        try {
+            const { codigo, codigoQr } = req.body ?? {};
+            const qr = codigo ?? codigoQr;
+            if (!qr || typeof qr !== 'string' || !qr.trim()) {
+                throw Object.assign(new Error('El código QR del ticket es requerido'), { status: 400 });
+            }
+
+            const resultado = await this.dao.validarEntregaQr(qr.trim(), {
+                empresaId: this.obtenerEmpresaId(req),
+                sucursalId: this.obtenerSucursalId(req),
+            });
+
+            return this.respuestaExito(res, resultado, 'Ticket validado correctamente');
+        } catch (error) {
+            if ([400, 403, 404, 409].includes(error.status)) {
+                return res.status(error.status).json(new ResponseModel(null, 1, error.message, error.status));
+            }
+            return this.respuestaError(res, error);
+        }
+    };
+
+    confirmarEntrega = async (req, res) => {
+        try {
+            const id = this.leerId(req.params.id, 'venta');
+            const empleadoId = req.usuario?.empleadoId ?? req.user?.empleadoId ?? null;
+            const {
+                metodoPagoId,
+                codigoMetodoPago,
+                montoRecibido,
+                referencia,
+                folioVoucher,
+            } = req.body ?? {};
+            const venta = await this.dao.confirmarEntregaVenta(id, {
+                empresaId: this.obtenerEmpresaId(req),
+                sucursalId: this.obtenerSucursalId(req),
+                empleadoId,
+                metodoPagoId,
+                codigoMetodoPago,
+                montoRecibido,
+                referencia,
+                folioVoucher,
+            });
+            return this.respuestaExito(res, venta, 'Entrega confirmada correctamente');
+        } catch (error) {
+            if ([400, 403, 404, 409].includes(error.status)) {
+                return res.status(error.status).json(new ResponseModel(null, 1, error.message, error.status));
+            }
+            return this.respuestaError(res, error);
+        }
     };
 
     sanitizarUuid = (uuid) => {
