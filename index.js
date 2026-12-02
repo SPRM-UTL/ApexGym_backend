@@ -12,6 +12,7 @@ import './services/firebaseAdmin.js';
 const __filename = import.meta.url ? fileURLToPath(import.meta.url) : '';
 const __dirname = __filename ? path.dirname(__filename) : process.cwd();
 const app = express();
+app.set('trust proxy', 1);
 const port = process.env.PORT || 3000;
 
 const allowedOrigins = [
