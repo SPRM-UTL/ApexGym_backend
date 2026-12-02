@@ -3,11 +3,7 @@ import { tokenDao } from "../dao/TokenDao.js";
 import { permisoDao } from "../dao/PermisoDao.js";
 import { ResponseModel } from "../modelos/ResponseModel.js";
 import { contextStorage } from "./contextoMiddleware.js";
-const COOKIE_OPTIONS = {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: process.env.NODE_ENV === 'production' ? 'strict' : 'lax'
-};
+import { obtenerOpcionesCookie } from "../utils/utilesSeguridad.js";
 
 // ── Autenticación ────────────────────────────────────────────────────────────
 /**
@@ -51,7 +47,7 @@ export const autenticarUsuario = async (req, res, next) => {
             }
             
             //limpiamos en caso de algun error
-            res.clearCookie('token', COOKIE_OPTIONS)
+            res.clearCookie('token', obtenerOpcionesCookie(req))
             
             const response = new ResponseModel(null, 1, mensaje, 401);
             return res.status(401).json(response);
@@ -114,7 +110,7 @@ export const autenticarUsuario = async (req, res, next) => {
         req.user = usuarioAutenticado;
 
         if (sucursalEfectiva !== contextoActual.sucursalId || empresaId !== contextoActual.empresaId) {
-            return contextStorage.run({ empresaId, sucursalId: sucursalEfectiva }, () => {
+            return contextStorage.run({ ...contextoActual, empresaId, sucursalId: sucursalEfectiva }, () => {
                 next();
             });
         }
