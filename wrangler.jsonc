@@ -6,11 +6,18 @@
     "compatibility_flags": [
         "nodejs_compat"
     ],
+    "observability": {
+        "enabled": true,
+        "traces": {
+            "enabled": true
+        }
+    },
     "assets": {
         "directory": "./public",
         "binding": "ASSETS"
     },
     "vars": {
+        "NODE_ENV": "production",
         "FRONTEND_URL": "https://apexgym.sprm.dpdns.org"
     }
 }

@@ -3,11 +3,7 @@ import { tokenDao } from "../dao/TokenDao.js";
 import { permisoDao } from "../dao/PermisoDao.js";
 import { ResponseModel } from "../modelos/ResponseModel.js";
 import { contextStorage } from "./contextoMiddleware.js";
-const COOKIE_OPTIONS = {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: process.env.NODE_ENV === 'production' ? 'strict' : 'lax'
-};
+import { obtenerOpcionesCookie } from "../utils/utilesSeguridad.js";
 
 // ── Autenticación ────────────────────────────────────────────────────────────
 /**
@@ -51,7 +47,7 @@ export const autenticarUsuario = async (req, res, next) => {
             }
             
             //limpiamos en caso de algun error
-            res.clearCookie('token', COOKIE_OPTIONS)
+            res.clearCookie('token', obtenerOpcionesCookie(req))
             
             const response = new ResponseModel(null, 1, mensaje, 401);
             return res.status(401).json(response);
@@ -59,36 +55,43 @@ export const autenticarUsuario = async (req, res, next) => {
 
         const usuarioId = resultado.token.usuario?.id;
         const empresaId = resultado.token.usuario?.empresaId ?? 1;
-        const puedeCambiarSucursal = usuarioId
-            ? await permisoDao.tienePermiso(usuarioId, 'Sucursales', 'Cambiar sucursal', 'GET')
-            : false;
 
         const contextoActual = contextStorage.getStore() || { empresaId, sucursalId: 1 };
-        let sucursalEfectiva = contextoActual.sucursalId ?? 1;
+        let sucursalEfectiva = 'sucursalId' in contextoActual ? contextoActual.sucursalId : 1;
 
         let roles = [];
         let clienteId = null;
         let esCliente = false;
         let empleadoId = null;
+        let puedeCambiarSucursal = false;
 
         if (usuarioId) {
-            const rolesUsuario = await prisma.usuarioRol.findMany({
-                where: { usuarioId },
-                include: { rol: true }
-            });
-            roles = rolesUsuario.map((ur) => ur.rol).filter(Boolean);
+            const [rolesUsuario, cliente, empleado] = await Promise.all([
+                prisma.usuarioRol.findMany({
+                    where: { usuarioId, deletedAt: null },
+                    include: { rol: true }
+                }),
+                prisma.cliente.findFirst({
+                    where: { usuarioId, deletedAt: null },
+                    select: { id: true }
+                }),
+                prisma.empleado.findFirst({
+                    where: { usuarioId, deletedAt: null },
+                    select: { id: true, sucursalId: true },
+                }),
+            ]);
 
-            const cliente = await prisma.cliente.findFirst({
-                where: { usuarioId, deletedAt: null },
-                select: { id: true }
-            });
+            roles = rolesUsuario.map((ur) => ur.rol).filter(Boolean);
+            const tieneRolCliente = roles.some((r) => r.nombre === 'Cliente' && !r.deletedAt);
+            permisoDao.registrarEsClienteEnRequest(usuarioId, tieneRolCliente);
+
             clienteId = cliente?.id ?? null;
             esCliente = Boolean(clienteId || roles.some((r) => r.nombre?.toLowerCase() === 'cliente'));
 
-            const empleado = await prisma.empleado.findFirst({
-                where: { usuarioId, deletedAt: null },
-                select: { id: true, sucursalId: true },
-            });
+            if (!tieneRolCliente) {
+                puedeCambiarSucursal = await permisoDao.tienePermiso(usuarioId, 'Sucursales', 'Cambiar sucursal', 'GET');
+            }
+
             if (empleado) {
                 empleadoId = empleado.id;
                 if (!puedeCambiarSucursal && empleado.sucursalId) {
@@ -114,7 +117,7 @@ export const autenticarUsuario = async (req, res, next) => {
         req.user = usuarioAutenticado;
 
         if (sucursalEfectiva !== contextoActual.sucursalId || empresaId !== contextoActual.empresaId) {
-            return contextStorage.run({ empresaId, sucursalId: sucursalEfectiva }, () => {
+            return contextStorage.run({ ...contextoActual, empresaId, sucursalId: sucursalEfectiva }, () => {
                 next();
             });
         }

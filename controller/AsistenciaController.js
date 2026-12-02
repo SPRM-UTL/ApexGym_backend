@@ -22,6 +22,10 @@ function verificarPayloadQr(rawQr) {
     const texto = String(rawQr ?? '').trim();
     if (!texto) throw new Error('Código QR vacío');
 
+    if (texto.toUpperCase().startsWith('APEXGYM-TICKET|')) {
+        throw new Error('Este código corresponde a un ticket de compra/entrega. Para validarlo o cobrarlo usa el módulo Entregas QR.');
+    }
+
     if (texto.startsWith('APEXGYM|')) {
         const partes = texto.split('|');
         if (partes.length !== 4) throw new Error('Formato de código QR no válido');
@@ -47,14 +51,34 @@ function verificarPayloadQr(rawQr) {
     throw new Error('El código escaneado no corresponde a un pase de ApexGym');
 }
 
+function obtenerFechaHoyMexicoDate() {
+    const partes = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Mexico_City',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).formatToParts(new Date());
+    const valores = Object.fromEntries(partes.map(({ type, value }) => [type, value]));
+    return new Date(`${valores.year}-${valores.month}-${valores.day}T00:00:00.000Z`);
+}
+
+function formatearFechaCortaUtc(fecha) {
+    if (!fecha) return null;
+    const f = new Date(fecha);
+    if (Number.isNaN(f.getTime())) return null;
+    const d = String(f.getUTCDate()).padStart(2, '0');
+    const m = String(f.getUTCMonth() + 1).padStart(2, '0');
+    const y = f.getUTCFullYear();
+    return `${d}/${m}/${y}`;
+}
+
 function calcularDiasRestantesFecha(fechaFin) {
     if (!fechaFin) return 0;
-    const hoy = new Date();
-    hoy.setHours(0, 0, 0, 0);
     const fin = new Date(fechaFin);
-    fin.setHours(0, 0, 0, 0);
-    const diffTime = fin.getTime() - hoy.getTime();
-    return Math.max(0, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
+    if (Number.isNaN(fin.getTime())) return 0;
+    const hoyUtc = obtenerFechaHoyMexicoDate().getTime();
+    const finUtc = Date.UTC(fin.getUTCFullYear(), fin.getUTCMonth(), fin.getUTCDate());
+    return Math.max(0, Math.round((finUtc - hoyUtc) / (1000 * 60 * 60 * 24)));
 }
 
 export class AsistenciaController extends BaseController {
@@ -70,6 +94,65 @@ export class AsistenciaController extends BaseController {
         this.notificarQr = notificarQr;
     }
 
+    _resolverMensajeSinActiva = async (clienteId, empresaId = null) => {
+        const programadas = typeof this.clienteMembresiaDao.getProgramadasPorCliente === 'function'
+            ? await this.clienteMembresiaDao.getProgramadasPorCliente(clienteId, empresaId, null)
+            : [];
+
+        if (Array.isArray(programadas) && programadas.length > 0) {
+            const proxima = programadas[0];
+            const inicioTxt = formatearFechaCortaUtc(proxima?.fechaInicio);
+            return {
+                estadoAcceso: 'PROGRAMADA',
+                membresiaReferencia: proxima,
+                membresiasProgramadas: programadas,
+                mensaje: inicioTxt
+                    ? `Membresía programada · Inicia el ${inicioTxt}`
+                    : 'Membresía programada próxima a iniciar',
+            };
+        }
+
+        const historial = await this.clienteMembresiaDao.getHistorialPorCliente(clienteId, empresaId, null);
+        const hoyMs = obtenerFechaHoyMexicoDate().getTime();
+        const historialPrevio = Array.isArray(historial)
+            ? historial.filter((item) => {
+                  if (!item?.fechaInicio) return true;
+                  const ini = new Date(item.fechaInicio);
+                  if (Number.isNaN(ini.getTime())) return true;
+                  const iniMs = Date.UTC(ini.getUTCFullYear(), ini.getUTCMonth(), ini.getUTCDate());
+                  return iniMs <= hoyMs;
+              })
+            : [];
+        const ultima = historialPrevio.length > 0 ? historialPrevio[0] : null;
+        const estadoNombre = String(ultima?.estadoMembresia?.nombre ?? '').trim().toLowerCase();
+
+        if (!ultima) {
+            return {
+                estadoAcceso: 'SIN_MEMBRESIA',
+                membresiaReferencia: null,
+                membresiasProgramadas: [],
+                mensaje: 'Sin membresía activa asignada',
+            };
+        }
+
+        if (estadoNombre === 'cancelada') {
+            return {
+                estadoAcceso: 'CANCELADA',
+                membresiaReferencia: ultima,
+                membresiasProgramadas: [],
+                mensaje: 'Membresía cancelada',
+            };
+        }
+
+        const finTxt = formatearFechaCortaUtc(ultima.fechaFin);
+        return {
+            estadoAcceso: 'VENCIDA',
+            membresiaReferencia: ultima,
+            membresiasProgramadas: [],
+            mensaje: finTxt ? `Membresía vencida el ${finTxt}` : 'Sin membresía activa asignada',
+        };
+    };
+
     _construirRespuestaMiQr = async (usuarioId, regenerar = false) => {
         let cliente = await this.clienteDao.getByUser(usuarioId);
         if (!cliente) {
@@ -81,23 +164,24 @@ export class AsistenciaController extends BaseController {
             cliente = await this.clienteDao.actualizarCodigoQr(cliente.id, nuevoCodigo);
         }
 
-        const membresiaActiva = await this.clienteMembresiaDao.getActivaPorCliente(cliente.id);
+        const [membresiaActiva, programadasActivas] = await Promise.all([
+            this.clienteMembresiaDao.getActivaPorCliente(cliente.id, cliente.empresaId ?? null, null),
+            typeof this.clienteMembresiaDao.getProgramadasPorCliente === 'function'
+                ? this.clienteMembresiaDao.getProgramadasPorCliente(cliente.id, cliente.empresaId ?? null, null)
+                : Promise.resolve([]),
+        ]);
         let membresia = membresiaActiva;
-        let vigente = Boolean(membresiaActiva);
+        const vigente = Boolean(membresiaActiva);
+        let estadoAcceso = vigente ? 'VIGENTE' : 'SIN_MEMBRESIA';
+        let membresiasProgramadas = Array.isArray(programadasActivas) ? programadasActivas : [];
         let mensaje = 'Membresía vigente';
 
         if (!membresiaActiva) {
-            const historial = await this.clienteMembresiaDao.getHistorialPorCliente(cliente.id);
-            membresia = Array.isArray(historial) && historial.length > 0 ? historial[0] : null;
-            if (membresia?.fechaFin) {
-                const f = new Date(membresia.fechaFin);
-                const d = String(f.getUTCDate()).padStart(2, '0');
-                const m = String(f.getUTCMonth() + 1).padStart(2, '0');
-                const y = f.getUTCFullYear();
-                mensaje = `Membresía vencida el ${d}/${m}/${y}`;
-            } else {
-                mensaje = 'Sin membresía activa asignada';
-            }
+            const resuelto = await this._resolverMensajeSinActiva(cliente.id, cliente.empresaId ?? null);
+            membresia = resuelto.membresiaReferencia;
+            estadoAcceso = resuelto.estadoAcceso;
+            membresiasProgramadas = resuelto.membresiasProgramadas;
+            mensaje = resuelto.mensaje;
         }
 
         const expiraMs = Date.now() + QR_TTL_MS;
@@ -108,10 +192,12 @@ export class AsistenciaController extends BaseController {
             qrPayload,
             expiraEn: new Date(expiraMs).toISOString(),
             vigente,
+            estadoAcceso,
             diasRestantes: vigente ? calcularDiasRestantesFecha(membresia?.fechaFin) : 0,
             mensaje,
             cliente,
             membresia,
+            membresiasProgramadas,
         };
     };
 
@@ -153,18 +239,11 @@ export class AsistenciaController extends BaseController {
             const sucursalId = req.usuario?.sucursalId ?? req.user?.sucursalId ?? cliente.sucursalId ?? null;
             const desdeAndroid = esEscaneoDesdeAndroid(req);
 
-            const membresiaActiva = await this.clienteMembresiaDao.getActivaPorCliente(cliente.id);
+            const membresiaActiva = await this.clienteMembresiaDao.getActivaPorCliente(cliente.id, empresaId, null);
             if (!membresiaActiva) {
-                const historial = await this.clienteMembresiaDao.getHistorialPorCliente(cliente.id);
-                const ultima = Array.isArray(historial) && historial.length > 0 ? historial[0] : null;
-                let mensajeDetalle = 'Membresía inexistente o no asignada';
-                if (ultima?.fechaFin) {
-                    const f = new Date(ultima.fechaFin);
-                    const d = String(f.getUTCDate()).padStart(2, '0');
-                    const m = String(f.getUTCMonth() + 1).padStart(2, '0');
-                    const y = f.getUTCFullYear();
-                    mensajeDetalle = `Membresía vencida el ${d}/${m}/${y}`;
-                }
+                const resuelto = await this._resolverMensajeSinActiva(cliente.id, empresaId);
+                const ultima = resuelto.membresiaReferencia;
+                const mensajeDetalle = resuelto.mensaje;
 
                 await this.notificarQr({
                     cliente,
@@ -182,7 +261,8 @@ export class AsistenciaController extends BaseController {
                     res,
                     {
                         acceso: false,
-                        codigo: 'MEMBRESIA_NO_VIGENTE',
+                        codigo: resuelto.estadoAcceso === 'PROGRAMADA' ? 'MEMBRESIA_PROGRAMADA' : 'MEMBRESIA_NO_VIGENTE',
+                        estadoAcceso: resuelto.estadoAcceso,
                         cliente,
                         membresia: ultima,
                         diasRestantes: 0,
@@ -289,19 +369,12 @@ export class AsistenciaController extends BaseController {
             const desdeAndroid = esEscaneoDesdeAndroid(req);
 
             // Validar vigencia
-            const membresiaActiva = await this.clienteMembresiaDao.getActivaPorCliente(cliente.id);
+            const membresiaActiva = await this.clienteMembresiaDao.getActivaPorCliente(cliente.id, empresaId, null);
 
             if (!membresiaActiva) {
-                const historial = await this.clienteMembresiaDao.getHistorialPorCliente(cliente.id);
-                const ultima = Array.isArray(historial) && historial.length > 0 ? historial[0] : null;
-                let mensajeDetalle = 'Membresía inexistente o no asignada';
-                if (ultima?.fechaFin) {
-                    const f = new Date(ultima.fechaFin);
-                    const d = String(f.getUTCDate()).padStart(2, '0');
-                    const m = String(f.getUTCMonth() + 1).padStart(2, '0');
-                    const y = f.getUTCFullYear();
-                    mensajeDetalle = `Membresía vencida el ${d}/${m}/${y}`;
-                }
+                const resuelto = await this._resolverMensajeSinActiva(cliente.id, empresaId);
+                const ultima = resuelto.membresiaReferencia;
+                const mensajeDetalle = resuelto.mensaje;
 
                 await this.notificarQr({
                     cliente,
@@ -319,7 +392,8 @@ export class AsistenciaController extends BaseController {
                     responseFlag: 0,
                     data: {
                         acceso: false,
-                        codigo: 'MEMBRESIA_NO_VIGENTE',
+                        codigo: resuelto.estadoAcceso === 'PROGRAMADA' ? 'MEMBRESIA_PROGRAMADA' : 'MEMBRESIA_NO_VIGENTE',
+                        estadoAcceso: resuelto.estadoAcceso,
                         cliente,
                         membresia: ultima,
                         diasRestantes: 0,
@@ -383,7 +457,8 @@ export class AsistenciaController extends BaseController {
                 return this.respuestaExito(res, [], 'Ingresa al menos 2 caracteres para buscar');
             }
             const clientes = await this.clienteDao.buscarPorNombre(termino, {
-                sucursalId: req.query.sucursalId ?? null,
+                empresaId: this.obtenerEmpresaId(req),
+                sucursalId: this.obtenerSucursalId(req),
             });
             return this.respuestaExito(res, clientes, 'Clientes encontrados');
         } catch (error) {
@@ -412,25 +487,17 @@ export class AsistenciaController extends BaseController {
 
             // 2. Verificar vigencia de membresía
             // getActivaPorCliente también sincroniza las membresías vencidas en BD
-            const membresiaActiva = await this.clienteMembresiaDao.getActivaPorCliente(Number(clienteId));
+            const membresiaActiva = await this.clienteMembresiaDao.getActivaPorCliente(Number(clienteId), cliente.empresaId ?? null, null);
 
             if (!membresiaActiva) {
-                // Consultar la última membresía para proporcionar detalles exactos
-                const historial = await this.clienteMembresiaDao.getHistorialPorCliente(Number(clienteId));
-                const ultimaMembresia = (historial && historial.length > 0) ? historial[0] : null;
-
-                let mensajeExplicativo = 'Membresía inexistente o no asignada';
-                if (ultimaMembresia && ultimaMembresia.fechaFin) {
-                    const fechaFinUTC = new Date(ultimaMembresia.fechaFin);
-                    const dia = String(fechaFinUTC.getUTCDate()).padStart(2, '0');
-                    const mes = String(fechaFinUTC.getUTCMonth() + 1).padStart(2, '0');
-                    const anio = fechaFinUTC.getUTCFullYear();
-                    mensajeExplicativo = `Membresía vencida el ${dia}/${mes}/${anio}`;
-                }
+                const resuelto = await this._resolverMensajeSinActiva(Number(clienteId), cliente.empresaId ?? null);
+                const ultimaMembresia = resuelto.membresiaReferencia;
+                const mensajeExplicativo = resuelto.mensaje;
 
                 const response = {
                     acceso: false,
-                    codigo: 'MEMBRESIA_NO_VIGENTE',
+                    codigo: resuelto.estadoAcceso === 'PROGRAMADA' ? 'MEMBRESIA_PROGRAMADA' : 'MEMBRESIA_NO_VIGENTE',
+                    estadoAcceso: resuelto.estadoAcceso,
                     cliente,
                     membresia: ultimaMembresia,
                     mensaje: mensajeExplicativo
@@ -456,12 +523,7 @@ export class AsistenciaController extends BaseController {
             const asistenciaCompleta = await this.dao.getById(asistencia.id);
 
             // Calcular días restantes de vigencia
-            const hoy = new Date();
-            hoy.setHours(0, 0, 0, 0);
-            const fin = new Date(membresiaActiva.fechaFin);
-            fin.setHours(0, 0, 0, 0);
-            const diffTime = fin.getTime() - hoy.getTime();
-            const diasRestantes = Math.max(0, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
+            const diasRestantes = calcularDiasRestantesFecha(membresiaActiva.fechaFin);
 
             const response = {
                 acceso: true,
@@ -496,7 +558,8 @@ export class AsistenciaController extends BaseController {
             const resultado = await this.dao.obtenerHistorialPorCliente(clienteId, {
                 limite,
                 pagina,
-                sucursalId: req.query.sucursalId ?? null,
+                empresaId: this.obtenerEmpresaId(req),
+                sucursalId: this.obtenerSucursalId(req),
             });
             return this.respuestaExito(res, resultado, 'Historial obtenido exitosamente');
         } catch (error) {
@@ -513,7 +576,8 @@ export class AsistenciaController extends BaseController {
         try {
             const fecha = req.query.fecha || null;
             const asistencias = await this.dao.obtenerAsistenciasDelDia(fecha, {
-                sucursalId: req.query.sucursalId ?? null,
+                empresaId: this.obtenerEmpresaId(req),
+                sucursalId: this.obtenerSucursalId(req),
             });
             return this.respuestaExito(res, {
                 total: asistencias.length,

@@ -61,21 +61,20 @@ export class ClienteMembresiaDao extends BaseDao {
         
 
         const ultimaMembresia = await client.clienteMembresia.findFirst({
-            where : {
-                clienteId : clienteIdNumerico,
-                deletedAt : null,
-                estadoMembresia : {
-                    nombre : {
-                        not : 'Cancelada',
+            where: {
+                clienteId: clienteIdNumerico,
+                deletedAt: null,
+                estadoMembresia: {
+                    nombre: {
+                        in: ['Vigente', 'Activa', 'Programada'],
                     },
                 },
-                ...(contexto.empresaId ? { empresaId : contexto.empresaId } : {}),
-                ...(contexto.sucursalId ? { sucursalId : contexto.sucursalId } : {})
+                ...(contexto.empresaId ? { empresaId: contexto.empresaId } : {}),
             },
-            orderBy : {
-                fechaFin : 'desc'
-            }
-        })
+            orderBy: {
+                fechaFin: 'desc',
+            },
+        });
 
         let fechaInicioTexto = fechaInicio ? String (fechaInicio).split('T')[0] : hoyTexto;
 
@@ -175,8 +174,7 @@ export class ClienteMembresiaDao extends BaseDao {
 
     async sincronizarEstadosVencidos() {
         try {
-            const hoy = new Date();
-            hoy.setHours(0, 0, 0, 0);
+            const hoy = new Date(`${obtenerFechaMexico()}T00:00:00.000Z`);
 
             const vencidas = await this.model.findMany({
                 where: {
@@ -189,10 +187,24 @@ export class ClienteMembresiaDao extends BaseDao {
                 }
             });
 
-            const estadoVencida = await prisma.estadoMembresia.findFirst({ where: { nombre: 'Vencida' } });
-            const estadoVigente = await prisma.estadoMembresia.findFirst({ where: { nombre: 'Vigente' } });
+            const cacheEstados = new Map();
+            const obtenerEstadoPorEmpresa = async (nombre, empresaId) => {
+                const clave = `${nombre}:${empresaId ?? 'global'}`;
+                if (cacheEstados.has(clave)) return cacheEstados.get(clave);
+                const estado = await prisma.estadoMembresia.findFirst({
+                    where: {
+                        nombre,
+                        ...(empresaId ? { empresaId: Number(empresaId) } : {}),
+                    },
+                });
+                cacheEstados.set(clave, estado);
+                return estado;
+            };
 
             for (const item of vencidas) {
+                const estadoVencida = await obtenerEstadoPorEmpresa('Vencida', item.empresaId);
+                const estadoVigente = await obtenerEstadoPorEmpresa('Vigente', item.empresaId);
+
                 if (item.renovacionAutomatica && item.tipoMembresia && estadoVigente) {
                     if (estadoVencida) {
                         await this.model.update({
@@ -210,7 +222,6 @@ export class ClienteMembresiaDao extends BaseDao {
                         nuevaFin.getUTCDate() + Number(item.tipoMembresia.duracionDias) - 1
                     );
 
-
                     await this.model.create({
                         data: {
                             clienteId: item.clienteId,
@@ -218,7 +229,9 @@ export class ClienteMembresiaDao extends BaseDao {
                             estadoMembresiaId: estadoVigente.id,
                             fechaInicio: nuevaInicio,
                             fechaFin: nuevaFin,
-                            renovacionAutomatica: true
+                            renovacionAutomatica: true,
+                            empresaId: item.empresaId,
+                            sucursalId: item.sucursalId,
                         }
                     });
                 } else if (estadoVencida) {
@@ -233,14 +246,18 @@ export class ClienteMembresiaDao extends BaseDao {
         }
     }
 
-    async getAll(additionalWhere = {}) {
+    async getAll(additionalWhere = {}, empresaId = null, sucursalId = null) {
         await this.sincronizarEstadosVencidos();
 
         return this.model.findMany({
-            where: {
-                deletedAt: null,
-                ...additionalWhere
-            },
+            where: this.aplicarFiltrosContexto(
+                {
+                    deletedAt: null,
+                    ...additionalWhere
+                },
+                empresaId,
+                sucursalId
+            ),
             include: {
                 cliente: true,
                 tipoMembresia: true,
@@ -253,93 +270,119 @@ export class ClienteMembresiaDao extends BaseDao {
         });
     }
 
-    async getById(id) {
-        await this.sincronizarEstadosVencidos();
-
-        return this.model.findUnique({
-            where: {
-                id: Number(id),
-                deletedAt: null
-            },
-            include: {
-                cliente: true,
-                tipoMembresia: true,
-                estadoMembresia: true
-            },
-            omit: this.omit
-        });
-    }
-
-    async getHistorialPorCliente(clienteId) {
-        await this.sincronizarEstadosVencidos();
-
-        return this.model.findMany({
-            where: {
-                clienteId: Number(clienteId),
-                deletedAt: null
-            },
-            include: {
-                tipoMembresia: true,
-                estadoMembresia: true
-            },
-            orderBy: {
-                fechaInicio: 'desc'
-            },
-            omit: this.omit
-        });
-    }
-
-
-async getActivaPorCliente(clienteId) {
-    await this.sincronizarEstadosVencidos();
-
-    const hoy = new Date(
-        `${obtenerFechaMexico()}T00:00:00.000Z`
-    );
-
-    return this.model.findFirst({
-        where: {
-            clienteId: Number(clienteId),
-            estadoMembresia: {
-                nombre: 'Vigente'
-            },
-            fechaInicio: {
-                lte: hoy
-            },
-            fechaFin: {
-                gte: hoy
-            },
-            deletedAt: null
-        },
-        include: {
-            tipoMembresia: true,
-            estadoMembresia: true
-        },
-        orderBy: {
-            fechaInicio: 'desc'
-        },
-        omit: this.omit
-    });
-
-        /** 
+    async getById(id, empresaId = null, sucursalId = null) {
         await this.sincronizarEstadosVencidos();
 
         return this.model.findFirst({
-            where: {
-                clienteId: Number(clienteId),
-                estadoMembresia: { nombre: 'Vigente' },
-                deletedAt: null
+            where: this.aplicarFiltrosContexto(
+                {
+                    id: Number(id),
+                    deletedAt: null
+                },
+                empresaId,
+                sucursalId
+            ),
+            include: {
+                cliente: true,
+                tipoMembresia: true,
+                estadoMembresia: true
             },
+            omit: this.omit
+        });
+    }
+
+    async getHistorialPorCliente(clienteId, empresaId = null, sucursalId = null, { omitirSincronizacion = false } = {}) {
+        if (!omitirSincronizacion) {
+            await this.sincronizarEstadosVencidos();
+        }
+
+        return this.model.findMany({
+            where: this.aplicarFiltrosContexto(
+                {
+                    clienteId: Number(clienteId),
+                    deletedAt: null
+                },
+                empresaId,
+                sucursalId
+            ),
             include: {
                 tipoMembresia: true,
                 estadoMembresia: true
             },
             orderBy: {
-                fechaFin: 'desc'
+                fechaInicio: 'desc'
             },
             omit: this.omit
         });
-        **/
+    }
+
+    async getActivaPorCliente(clienteId, empresaId = null, sucursalId = null, { omitirSincronizacion = false } = {}) {
+        if (!omitirSincronizacion) {
+            await this.sincronizarEstadosVencidos();
+        }
+
+        const hoy = new Date(`${obtenerFechaMexico()}T00:00:00.000Z`);
+
+        return this.model.findFirst({
+            where: this.aplicarFiltrosContexto(
+                {
+                    clienteId: Number(clienteId),
+                    estadoMembresia: {
+                        nombre: 'Vigente'
+                    },
+                    fechaInicio: {
+                        lte: hoy
+                    },
+                    fechaFin: {
+                        gte: hoy
+                    },
+                    deletedAt: null
+                },
+                empresaId,
+                sucursalId
+            ),
+            include: {
+                tipoMembresia: true,
+                estadoMembresia: true
+            },
+            orderBy: {
+                fechaInicio: 'desc'
+            },
+            omit: this.omit
+        });
+    }
+
+    async getProgramadasPorCliente(clienteId, empresaId = null, sucursalId = null, { omitirSincronizacion = false } = {}) {
+        if (!omitirSincronizacion) {
+            await this.sincronizarEstadosVencidos();
+        }
+
+        const hoy = new Date(`${obtenerFechaMexico()}T00:00:00.000Z`);
+
+        return this.model.findMany({
+            where: this.aplicarFiltrosContexto(
+                {
+                    clienteId: Number(clienteId),
+                    estadoMembresia: {
+                        nombre: 'Vigente'
+                    },
+                    fechaInicio: {
+                        gt: hoy
+                    },
+                    deletedAt: null
+                },
+                empresaId,
+                sucursalId
+            ),
+            include: {
+                tipoMembresia: true,
+                estadoMembresia: true
+            },
+            orderBy: {
+                fechaInicio: 'asc'
+            },
+            omit: this.omit
+        });
     }
 }
 
