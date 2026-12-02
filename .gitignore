@@ -3,6 +3,8 @@ node_modules/
 
 # Variables de entorno y secretos
 .env
+.dev.vars
+.dev.vars.*
 
 # Directorios de herramientas de IA y editores
 .agents/
