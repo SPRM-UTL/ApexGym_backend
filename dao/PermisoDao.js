@@ -1,72 +1,80 @@
 import { BaseDao, prisma } from "./BaseDao.js";
+import { contextStorage } from "../middleware/contextoMiddleware.js";
 
 export class PermisoDao extends BaseDao {
     constructor() {
         super("permiso", { useEmpresa: false });
     }
 
+    obtenerCacheRequest() {
+        const store = contextStorage.getStore();
+        if (!store) return null;
+        if (!store._permisoCache) {
+            store._permisoCache = {
+                permisos: new Map(),
+                esCliente: new Map(),
+            };
+        }
+        return store._permisoCache;
+    }
+
+    registrarEsClienteEnRequest(usuarioId, valor) {
+        const cache = this.obtenerCacheRequest();
+        if (cache) {
+            cache.esCliente.set(Number(usuarioId), Boolean(valor));
+        }
+    }
+
     /**
-     * Obtiene todos los permisos efectivos de un usuario:
-     * - Los que tiene por sus roles activos
-     * - Los que tiene directamente asignados
+     * Obtiene todos los permisos efectivos de un usuario en una sola consulta SQL
+     * (roles activos + permisos directos) con caché por request.
      * Retorna un Set con claves "MODULO|ACCION|METODO" para búsqueda O(1).
      */
     async obtenerPermisosEfectivos(usuarioId) {
+        const id = Number(usuarioId);
+        const cache = this.obtenerCacheRequest();
+        if (cache?.permisos.has(id)) {
+            return cache.permisos.get(id);
+        }
 
-        // IDs de roles activos del usuario
-        const usuarioRoles = await prisma.usuarioRol.findMany({
-            where: {
-                usuarioId,
-                deletedAt: null,
-            },
-            select: { rolId: true },
-        });
+        const filas = await prisma.$queryRaw`
+            SELECT DISTINCT
+                m.nombre AS moduloNombre,
+                a.nombre AS accionNombre,
+                p.metodo AS metodo
+            FROM permisos p
+            INNER JOIN modulos m ON m.id = p.modulo_id
+            INNER JOIN acciones a ON a.id = p.accion_id
+            WHERE p.deleted_at IS NULL
+              AND (
+                  EXISTS (
+                      SELECT 1
+                      FROM roles_permisos rp
+                      INNER JOIN usuarios_roles ur ON ur.rol_id = rp.rol_id
+                      WHERE rp.permiso_id = p.id
+                        AND rp.deleted_at IS NULL
+                        AND ur.usuario_id = ${id}
+                        AND ur.deleted_at IS NULL
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM usuarios_permisos up
+                      WHERE up.permiso_id = p.id
+                        AND up.usuario_id = ${id}
+                        AND up.deleted_at IS NULL
+                  )
+              )
+        `;
 
-        const rolIds = usuarioRoles.map((ur) => ur.rolId);
-
-        // Permisos activos de esos roles
-        const permisosRol = rolIds.length > 0
-            ? await prisma.permiso.findMany({
-                where: {
-                    deletedAt: null,
-                    roles: {
-                        some: {
-                            rolId: { in: rolIds },
-                            deletedAt: null,
-                        },
-                    },
-                },
-                include: {
-                    modulo: true,
-                    accion: true,
-                },
-            })
-            : [];
-
-        // Permisos directos del usuario
-        const permisosDirectos = await prisma.permiso.findMany({
-            where: {
-                deletedAt: null,
-                usuarios: {
-                    some: {
-                        usuarioId,
-                        deletedAt: null,
-                    },
-                },
-            },
-            include: {
-                modulo: true,
-                accion: true,
-            },
-        });
-
-        const todos = [...permisosRol, ...permisosDirectos];
-
-        // Construir Set con clave compuesta MODULO|ACCION|METODO (exacta y normalizada en minúsculas)
         const claves = new Set();
-        for (const p of todos) {
-            claves.add(`${p.modulo.nombre}|${p.accion.nombre}|${p.metodo}`);
-            claves.add(`${p.modulo.nombre.toLowerCase()}|${p.accion.nombre.toLowerCase()}|${p.metodo.toUpperCase()}`);
+        for (const fila of filas) {
+            if (!fila?.moduloNombre || !fila?.accionNombre || !fila?.metodo) continue;
+            claves.add(`${fila.moduloNombre}|${fila.accionNombre}|${fila.metodo}`);
+            claves.add(`${String(fila.moduloNombre).toLowerCase()}|${String(fila.accionNombre).toLowerCase()}|${String(fila.metodo).toUpperCase()}`);
+        }
+
+        if (cache) {
+            cache.permisos.set(id, claves);
         }
 
         return claves;
@@ -92,9 +100,15 @@ export class PermisoDao extends BaseDao {
     }
 
     async esCliente(usuarioId) {
+        const id = Number(usuarioId);
+        const cache = this.obtenerCacheRequest();
+        if (cache?.esCliente.has(id)) {
+            return cache.esCliente.get(id);
+        }
+
         const asignacion = await prisma.usuarioRol.findFirst({
             where: {
-                usuarioId,
+                usuarioId: id,
                 deletedAt: null,
                 rol: {
                     nombre: 'Cliente',
@@ -103,7 +117,11 @@ export class PermisoDao extends BaseDao {
             },
             select: { usuarioId: true },
         });
-        return Boolean(asignacion);
+        const resultado = Boolean(asignacion);
+        if (cache) {
+            cache.esCliente.set(id, resultado);
+        }
+        return resultado;
     }
 }
 

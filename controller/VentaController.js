@@ -183,8 +183,10 @@ export class VentaController extends BaseController {
 
             let clienteId = req.body.clienteId ?? req.body.clientId;
 
-            // Si es un cliente autenticado o no se envió clienteId, resolver cliente asociado
-            if (!clienteId && req.usuario?.id) {
+            // Si es un cliente autenticado o no se envió clienteId, resolver cliente asociado sin duplicar consulta
+            if (!clienteId && req.usuario?.clienteId) {
+                clienteId = req.usuario.clienteId;
+            } else if (!clienteId && req.usuario?.id && req.usuario?.clienteId === undefined) {
                 const clienteAsociado = await this.dao.prisma.cliente.findFirst({
                     where: { usuarioId: Number(req.usuario.id), deletedAt: null },
                     select: { id: true },

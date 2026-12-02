@@ -361,23 +361,11 @@ async obtenerVentas({
     };
 }
 
-async getById(id, clientOrEmpresaId = 1) {
+async getById(id, clientOrEmpresaId = 1, { omitirDevoluciones = false } = {}) {
     const client = clientOrEmpresaId && typeof clientOrEmpresaId === 'object'
         ? clientOrEmpresaId
         : this.prisma;
-    const venta = await client.venta.findFirst({
-        where: {
-            id: Number(id),
-            OR: [
-                { deletedAt: null },
-                { estado: { in: ['cancelada', 'cancelado'] } },
-            ],
-        },
-        omit: {
-            updatedAt: true,
-            deletedAt: true,
-        },
-        include: {
+    const include = {
             folioVenta: {
                 select: {
                     id: true,
@@ -441,47 +429,51 @@ async getById(id, clientOrEmpresaId = 1) {
                     metadatos: true,
                 },
             },
-            devoluciones: {
-                orderBy: { createdAt: 'desc' },
-                select: {
-                    id: true,
-                    createdAt: true,
-                    monto: true,
-                    motivo: true,
-                    estadoReembolso: true,
-                    empleado: {
-                        select: {
-                            id: true,
-                            nombre: true,
-                            apellidoPaterno: true,
-                            apellidoMaterno: true,
+            ...(omitirDevoluciones ? {} : {
+                devoluciones: {
+                    orderBy: { createdAt: 'desc' },
+                    select: {
+                        id: true,
+                        createdAt: true,
+                        monto: true,
+                        motivo: true,
+                        estadoReembolso: true,
+                        empleado: {
+                            select: {
+                                id: true,
+                                nombre: true,
+                                apellidoPaterno: true,
+                                apellidoMaterno: true,
+                            },
                         },
-                    },
-                    metodoPago: {
-                        select: {
-                            id: true,
-                            nombre: true,
-                            codigo: true,
+                        metodoPago: {
+                            select: {
+                                id: true,
+                                nombre: true,
+                                codigo: true,
+                            },
                         },
                     },
                 },
-            },
+            }),
             detalleVenta: {
                 include: {
-                    devoluciones: {
-                        where: {
-                            devolucion: {
-                                is: {
-                                    estadoReembolso: {
-                                        in: ['PENDIENTE_REEMBOLSO', 'COMPLETADA'],
+                    ...(omitirDevoluciones ? {} : {
+                        devoluciones: {
+                            where: {
+                                devolucion: {
+                                    is: {
+                                        estadoReembolso: {
+                                            in: ['PENDIENTE_REEMBOLSO', 'COMPLETADA'],
+                                        },
                                     },
                                 },
                             },
+                            select: {
+                                cantidad: true,
+                            },
                         },
-                        select: {
-                            cantidad: true,
-                        },
-                    },
+                    }),
                     producto: {
                         select: {
                             id: true,
@@ -502,15 +494,32 @@ async getById(id, clientOrEmpresaId = 1) {
                     },
                 },
             },
+        };
+    const venta = await client.venta.findFirst({
+        where: {
+            id: Number(id),
+            OR: [
+                { deletedAt: null },
+                { estado: { in: ['cancelada', 'cancelado'] } },
+            ],
         },
+        omit: {
+            updatedAt: true,
+            deletedAt: true,
+        },
+        include,
     });
 
     if (!venta) return null;
 
+    if (omitirDevoluciones) {
+        venta.devoluciones = [];
+    }
+
     const estadoVenta = String(venta.estado ?? '').trim().toLowerCase();
     const ventaCompletada = ['completada', 'completado'].includes(estadoVenta);
     const detalleVenta = venta.detalleVenta.map((detalle) => {
-        const { devoluciones, ...detalleVenta } = detalle;
+        const { devoluciones = [], ...detalleVenta } = detalle;
         const cantidadDevuelta = devoluciones.reduce(
             (total, devolucion) => total + Number(devolucion.cantidad),
             0
@@ -1322,7 +1331,7 @@ async create(data) {
             estado: 'activo',
             deletedAt: null,
         },
-        select: { codigo: true },
+        select: { id: true, codigo: true },
     });
     const esPagoMercadoPago = metodoPagoSolicitado?.codigo === 'MERCADO_PAGO';
     const hashSolicitud = esPagoMercadoPago
@@ -1396,7 +1405,7 @@ async create(data) {
             throw new Error('El cliente no existe');
         }
 
-        const metodoPago = await this.validarMetodoPago(
+        const metodoPago = metodoPagoSolicitado ?? await this.validarMetodoPago(
             tx,
             restoDatos.metodoPagoId
         );
@@ -1528,7 +1537,7 @@ async create(data) {
             include : {folioVenta : true}
         });
 
-        if (!esDigital && !esReservaMostrador) {
+        if (!esDigital && !esReservaMostrador && detalles.some((d) => d.tipoItem === 'MEMBRESIA')) {
             await this.activarMembresiasDeVenta(tx, nuevaVenta.id, cliente.id, {
                 empresaId: Number(cajaAbierta.empresaId),
                 sucursalId: Number(cajaAbierta.sucursalId),
@@ -1611,11 +1620,11 @@ async create(data) {
     });
 
     if (resultado.esPagoMercadoPago) {
-        const venta = await this.getById(resultado.ventaId);
+        const venta = await this.getById(resultado.ventaId, 1, { omitirDevoluciones: true });
         const pagoDigital = await pagoService.prepararCheckoutVenta(resultado.ventaId, empresaId);
         return { ...venta, pagoDigital };
     }
-    return this.getById(resultado.ventaId);
+    return this.getById(resultado.ventaId, 1, { omitirDevoluciones: true });
 }
 
 async cancel(id, motivoCancelacion, {

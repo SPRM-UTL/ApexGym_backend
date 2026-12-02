@@ -5,13 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { api } from './rutas/api.js';
 import cookieParser from 'cookie-parser';
-import { contextoMiddleware } from './middleware/contextoMiddleware.js';
+import { contextoMiddleware, workerExecutionStorage } from './middleware/contextoMiddleware.js';
 import { ventaDao } from './dao/VentaDao.js';
 import './services/firebaseAdmin.js';
 
 const __filename = import.meta.url ? fileURLToPath(import.meta.url) : '';
 const __dirname = __filename ? path.dirname(__filename) : process.cwd();
 const app = express();
+app.set('trust proxy', 1);
 const port = process.env.PORT || 3000;
 
 const allowedOrigins = [
@@ -73,7 +74,12 @@ if (typeof WebSocketPair === 'undefined') {
     const server = app.listen(port, () => {
         console.log(`Servidor corriendo en http://localhost:${port}`);
     });
-    handler = httpServerHandler(server);
+    const innerHandler = httpServerHandler(server);
+    handler = {
+        fetch(request, env, ctx) {
+            return workerExecutionStorage.run({ ctx }, () => innerHandler.fetch(request, env, ctx));
+        },
+    };
 }
 
 export default handler;

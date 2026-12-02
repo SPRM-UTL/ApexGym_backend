@@ -24,7 +24,7 @@ const pool = mariadb.createPool({
     allowPublicKeyRetrieval: true,
     connectTimeout: 10000,
     ssl: process.env.DB_HOST && !['localhost', '127.0.0.1'].includes(process.env.DB_HOST)
-        ? { rejectUnauthorized: false }
+        ? { minVersion: 'TLSv1.2', servername: process.env.DB_HOST.trim(), rejectUnauthorized: false }
         : undefined,
 });
 
@@ -922,15 +922,32 @@ async function main() {
     // 1.1 UPSERT OBLIGATORIO DE LA SUCURSAL PRINCIPAL (id = 1)
     await upsertSucursalDefault();
 
-    await prisma.metodoPago.upsert({
-        where: { codigo: 'EFECTIVO' },
-        update: { estado: 'activo', deletedAt: null },
-        create: {
-            nombre: 'Efectivo',
-            codigo: 'EFECTIVO',
-            descripcion: 'Pago en efectivo',
+    const metodoEfectivo = await prisma.metodoPago.findFirst({
+        where: {
+            OR: [{ codigo: 'EFECTIVO' }, { nombre: 'Efectivo' }],
         },
     });
+
+    if (metodoEfectivo) {
+        await prisma.metodoPago.update({
+            where: { id: metodoEfectivo.id },
+            data: {
+                nombre: 'Efectivo',
+                codigo: 'EFECTIVO',
+                estado: 'activo',
+                deletedAt: null,
+            },
+        });
+    } else {
+        await prisma.metodoPago.create({
+            data: {
+                nombre: 'Efectivo',
+                codigo: 'EFECTIVO',
+                descripcion: 'Pago en efectivo',
+                estado: 'activo',
+            },
+        });
+    }
 
     const defaultUser = await crearUsuarioDefault();
 

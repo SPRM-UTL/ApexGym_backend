@@ -64,7 +64,7 @@ export class EmpleadoController extends BaseController {
             // Si se envió imagen base64, se guarda como archivo físico en /public/imagenes/empleados/
             const imagenSubida = req.file ? obtenerImagen('empleados', req.file) : null;
             const rutaImagen = imagenSubida?.url
-                ?? (imagenUrl ? guardarImagenServidor(imagenUrl, 'empleados') : null);
+                ?? (imagenUrl ? await guardarImagenServidor(imagenUrl, 'empleados') : null);
             const publicIdImagen = imagenSubida?.publicId ?? (imagenPublicId || null);
 
             const registro = await this.dao.create({
@@ -150,7 +150,7 @@ export class EmpleadoController extends BaseController {
             // Si se envió imagen base64, se guarda como archivo físico en /public/imagenes/empleados/
             const imagenSubida = req.file ? obtenerImagen('empleados', req.file) : null;
             const rutaImagen = imagenSubida?.url
-                ?? (imagenUrl ? guardarImagenServidor(imagenUrl, 'empleados') : undefined);
+                ?? (imagenUrl ? await guardarImagenServidor(imagenUrl, 'empleados') : undefined);
             const publicIdImagen = imagenSubida?.publicId ?? (imagenPublicId || undefined);
 
             const registro = await this.dao.update(id, {

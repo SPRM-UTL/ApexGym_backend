@@ -10,17 +10,42 @@ export function esEntornoCloudflareWorkers() {
     return typeof WebSocketPair !== 'undefined';
 }
 
-function crearConfiguracionDbLocal() {
+export function crearConfiguracionDbLocal(envSource = process.env) {
+    let host = (envSource?.DB_HOST || '').trim();
+    let port = Number(envSource?.DB_PORT);
+    let user = (envSource?.DB_USER || '').trim();
+    let password = envSource?.DB_PASSWORD || '';
+    let database = (envSource?.DB_NAME || '').trim();
+
+    if ((!host || !user || !database) && envSource?.DATABASE_URL) {
+        try {
+            const parsed = new URL(envSource.DATABASE_URL);
+            host = host || parsed.hostname;
+            port = Number.isFinite(port) && port > 0 ? port : Number(parsed.port || 3306);
+            user = user || decodeURIComponent(parsed.username);
+            password = password || decodeURIComponent(parsed.password);
+            database = database || decodeURIComponent(parsed.pathname.replace(/^\//, ''));
+        } catch {
+            // Mantener valores actuales si DATABASE_URL no es parseable
+        }
+    }
+
+    const esRemoto = Boolean(host && !['localhost', '127.0.0.1'].includes(host));
+
     return {
-        host: process.env.DB_HOST,
-        port: Number(process.env.DB_PORT),
-        user: process.env.DB_USER,
-        password: process.env.DB_PASSWORD,
-        database: process.env.DB_NAME,
+        host,
+        port: Number.isFinite(port) && port > 0 ? port : 3306,
+        user,
+        password,
+        database,
         allowPublicKeyRetrieval: true,
         connectTimeout: 10000,
-        ssl: process.env.DB_HOST && !['localhost', '127.0.0.1'].includes(process.env.DB_HOST)
-            ? { rejectUnauthorized: false }
+        ssl: esRemoto
+            ? {
+                  minVersion: 'TLSv1.2',
+                  servername: host,
+                  rejectUnauthorized: false,
+              }
             : undefined,
     };
 }
@@ -29,6 +54,12 @@ function crearConfiguracionDbLocal() {
 export const pool = esEntornoCloudflareWorkers()
     ? { end: async () => {} }
     : mariadb.createPool(crearConfiguracionDbLocal());
+
+if (!esEntornoCloudflareWorkers() && typeof pool?.on === 'function') {
+    pool.on('error', (error) => {
+        console.error('[DB Pool Error]:', error?.cause?.message || error?.message || error);
+    });
+}
 
 const prismaLocal = esEntornoCloudflareWorkers()
     ? null
@@ -57,11 +88,18 @@ function resolverConfigTiDBServerless(envSource, overrideConfig) {
     );
 }
 
+let prismaWorkerSingleton = null;
+
 /**
- * Crea una instancia de PrismaClient acotada al request actual para Cloudflare Workers.
- * Usa @tidbcloud/serverless sobre HTTPS (sin TCP, STARTTLS ni pools globales).
+ * Obtiene (o crea de forma perezosa una sola vez por isolate) la instancia de PrismaClient
+ * para Cloudflare Workers sobre @tidbcloud/serverless (HTTPS stateless).
+ * Reutilizar la instancia evita recompilar el motor WASM de Prisma en cada request (error 1102).
  */
 export async function crearPrismaParaRequest(overrideConfig) {
+    if (!overrideConfig && prismaWorkerSingleton) {
+        return prismaWorkerSingleton;
+    }
+
     let envSource = null;
     if (!overrideConfig && esEntornoCloudflareWorkers()) {
         const { env } = await import('cloudflare:workers');
@@ -70,7 +108,18 @@ export async function crearPrismaParaRequest(overrideConfig) {
 
     const tidbConfig = resolverConfigTiDBServerless(envSource, overrideConfig);
     const adapter = new PrismaTiDBServerless(tidbConfig);
-    return new PrismaClient({ adapter });
+    const cliente = new PrismaClient({
+        adapter,
+        transactionOptions: {
+            maxWait: 10000,
+            timeout: 15000,
+        },
+    });
+
+    if (!overrideConfig) {
+        prismaWorkerSingleton = cliente;
+    }
+    return cliente;
 }
 
 export function obtenerPrismaActual() {
